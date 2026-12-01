@@ -1,5 +1,8 @@
 # Changelog
 
+- 2026-12-01 **1.0.5**
+    - The browser tests install `pytest-playwright[base-url]`, whose `base_url` fixture replaces the fallback that pytest 9.2 turns into an error under `-W error`, so the sign-in tests run again
+
 - 2026-12-01 **1.0.4**
     - The end-to-end run keeps its stack when it cannot read the owner labels of the containers: a failed listing no longer counts as «no foreign container»
     - The browser image of the end-to-end test installs `libatomic1`, which Playwright's driver needs and `python:slim` no longer carries, so the image builds again on both architectures
