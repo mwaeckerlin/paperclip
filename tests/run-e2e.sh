@@ -13,9 +13,24 @@ export PAPERCLIP_E2E_BETTER_AUTH_SECRET="e2e-better-auth-secret-of-the-test-stac
 COMPOSE=(docker compose -f docker-compose.yml)
 FAIL=0
 
-cleanup() { "${COMPOSE[@]}" down -v --remove-orphans > /dev/null 2>&1; }
+# every run owns its compose project, its images and its owner label, so another
+# checkout or run is neither stopped nor deprived of its volumes and images
+export E2E_OWNER="paperclip-e2e-$$-$(date +%s)"
+export COMPOSE_PROJECT_NAME="${E2E_OWNER}" E2E_PROXY_IMAGE="${E2E_OWNER}-proxy" E2E_BROWSER_IMAGE="${E2E_OWNER}-browser"
+
+# no container of the project carries another owner label
+owned() {
+    local foreign
+    foreign=$(docker ps -a --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" --format '{{.Label "paperclip.e2e-owner"}}' | grep -c -v -x "${E2E_OWNER}")
+    [[ "${foreign}" == 0 ]]
+}
+cleanup() {
+    owned || { echo "the project ${COMPOSE_PROJECT_NAME} holds a container of another owner and stays"; return 1; }
+    "${COMPOSE[@]}" down -v --remove-orphans > /dev/null 2>&1
+    docker image rm "${E2E_PROXY_IMAGE}" "${E2E_BROWSER_IMAGE}" > /dev/null 2>&1 || true
+}
 trap cleanup EXIT
-cleanup
+owned || exit 1
 
 wait_healthy() {
     local service="$1" id

@@ -46,10 +46,14 @@ function prefixHeaders(headers) {
   return headers;
 }
 
+// Location gets the base path exactly once. Node's writeHead calls setHeader for
+// each header it is given when the response already holds headers, so writeHead
+// prefixes the headers it is given, and setHeader stays out while writeHead runs.
 function prefixRedirects(response) {
+  let inWriteHead = false;
   const setHeader = response.setHeader;
   response.setHeader = function (name, value) {
-    if (String(name).toLowerCase() === "location") {
+    if (!inWriteHead && String(name).toLowerCase() === "location") {
       value = Array.isArray(value) ? value.map((entry) => prefixLocation(entry, basePath)) : prefixLocation(value, basePath);
     }
     return setHeader.call(this, name, value);
@@ -58,7 +62,12 @@ function prefixRedirects(response) {
   response.writeHead = function (statusCode, ...rest) {
     const index = typeof rest[0] === "string" ? 1 : 0;
     if (rest.length > index) rest[index] = prefixHeaders(rest[index]);
-    return writeHead.call(this, statusCode, ...rest);
+    inWriteHead = true;
+    try {
+      return writeHead.call(this, statusCode, ...rest);
+    } finally {
+      inWriteHead = false;
+    }
   };
 }
 

@@ -20,6 +20,7 @@ import http from "node:http";
 const server = http.createServer((request, response) => {
   if (request.url === "/redirect") { response.statusCode = 301; response.setHeader("Location", "/fonts/"); response.end(); return; }
   if (request.url === "/redirect-head") { response.writeHead(302, { Location: "/auth?next=%2F" }); response.end(); return; }
+  if (request.url === "/redirect-after-header") { response.setHeader("Content-Type", "text/plain"); response.writeHead(302, { Location: "/login" }); response.end(); return; }
   if (request.url === "/redirect-away") { response.writeHead(302, "Found", ["Location", "https://github.com/login"]); response.end(); return; }
   response.setHeader("Content-Type", "application/json");
   response.end(JSON.stringify({ url: request.url, secret: process.env.BETTER_AUTH_SECRET ?? null, file: process.env.BETTER_AUTH_SECRET_FILE ?? null }));
@@ -117,6 +118,8 @@ test("a root-absolute redirect below the base path keeps the base path, a foreig
   assert.equal(await location("/paperclip/redirect"), "/paperclip/fonts/");
   assert.equal(await location("/paperclip/redirect-head"), "/paperclip/auth?next=%2F");
   assert.equal(await location("/paperclip/redirect-away"), "https://github.com/login");
+  // a header set before writeHead makes node pass the given headers through setHeader
+  assert.equal(await location("/paperclip/redirect-after-header"), "/paperclip/login");
   // a request at the root gets upstream's redirect unchanged
   assert.equal(await location("/redirect"), "/fonts/");
 });
