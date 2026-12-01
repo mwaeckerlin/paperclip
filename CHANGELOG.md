@@ -1,5 +1,8 @@
 # Changelog
 
+- 2026-12-01 **1.0.6**
+    - A push cancels the running pipeline of an earlier commit of the same branch
+
 - 2026-12-01 **1.0.5**
     - The browser tests install `pytest-playwright[base-url]`, whose `base_url` fixture replaces the fallback that pytest 9.2 turns into an error under `-W error`, so the sign-in tests run again
 
