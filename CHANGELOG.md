@@ -1,5 +1,8 @@
 # Changelog
 
+- 2026-12-01 **1.0.10**
+    - A failed `compose down` fails the cleanup of the end-to-end run and its exit status: the images stay and no later command masks the failure; `npm run test:owned` covers a failed down, an unowned stack and an unreadable listing, and runs in `npm test`
+
 - 2026-12-01 **1.0.9**
     - The ownership check of the end-to-end run lists every container with its id and owner label and requires this run's owner on every line, so a container without a label counts as foreign and the stack stays; `npm run test:owned` checks it against a fake docker: a failed listing, no container, own containers, an unlabelled container, and own containers before or after an unlabelled one
 
