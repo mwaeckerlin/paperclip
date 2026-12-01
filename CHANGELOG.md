@@ -1,5 +1,8 @@
 # Changelog
 
+- 2026-12-01 **1.0.11**
+    - The end-to-end run builds the image under test itself: the build of the test stack gives it the tag of the run and the product tag `mwaeckerlin/paperclip` at once, and every service uses the tag of the run, so the image that runs is the image of that build and the pipeline publishes it; the retagging of the shared tag at the start of the run of 1.0.8 is gone
+
 - 2026-12-01 **1.0.10**
     - A failed `compose down` fails the cleanup of the end-to-end run and its exit status: the images stay and no later command masks the failure; `npm run test:owned` covers a failed down, an unowned stack and an unreadable listing, and runs in `npm test`
 

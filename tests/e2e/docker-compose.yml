@@ -11,10 +11,16 @@ x-labels: &labels
 
 services:
   # below the base path /paperclip, the way the deployment runs it
+  # the image under test: this build gives it the tag of the run, and the product
+  # name as well, so the pipeline publishes the image that was tested; the other
+  # services use the tag of the run
   paperclip:
     labels: *labels
     image: ${E2E_APP_IMAGE:?run the stack through tests/run-e2e.sh}
-    pull_policy: never
+    build:
+      context: ../..
+      tags:
+        - mwaeckerlin/paperclip
     environment:
       PAPERCLIP_BASE_PATH: /paperclip
       PAPERCLIP_PUBLIC_URL: http://proxy:8080/paperclip

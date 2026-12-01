@@ -4,7 +4,7 @@
 # StripPrefix and once at the root, checks that the Better Auth secret reaches
 # the containers as a file only, and runs the browser suite in Chromium.
 #
-# Usage: tests/run-e2e.sh   (after `npm run build`)
+# Usage: tests/run-e2e.sh   (builds the image under test itself, from the cache of `npm run build`)
 
 set -uo pipefail
 source "$(dirname "$0")/owned.sh"
@@ -26,10 +26,6 @@ stack_down() { "${COMPOSE[@]}" down -v --remove-orphans > /dev/null 2>&1; }
 trap 'finish paperclip.e2e-owner "${E2E_OWNER}" "${E2E_PROXY_IMAGE}" "${E2E_BROWSER_IMAGE}" "${E2E_APP_IMAGE}"' EXIT
 owned || exit 1
 
-# the image under test: the run holds it under a tag of its own from here on, so
-# a build of another checkout that moves the shared tag does not change what runs
-docker tag mwaeckerlin/paperclip "${E2E_APP_IMAGE}" || { echo "FAIL  the image mwaeckerlin/paperclip is not built, run npm run build"; exit 1; }
-
 wait_healthy() {
     local service="$1" id
     id=$("${COMPOSE[@]}" ps -q "${service}")
@@ -46,7 +42,7 @@ wait_healthy() {
 }
 
 echo "==> Paperclip end to end"
-"${COMPOSE[@]}" build proxy browser || exit 1
+"${COMPOSE[@]}" build paperclip proxy browser || exit 1
 "${COMPOSE[@]}" up -d paperclip paperclip-root proxy || exit 1
 for service in paperclip paperclip-root; do
     wait_healthy "${service}" || exit 1
