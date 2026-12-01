@@ -1,5 +1,8 @@
 # Changelog
 
+- 2026-12-01 **1.0.9**
+    - The ownership check of the end-to-end run lists every container with its id and owner label and requires this run's owner on every line, so a container without a label counts as foreign and the stack stays; `npm run test:owned` checks it against a fake docker: a failed listing, no container, own containers, an unlabelled container, and own containers before or after an unlabelled one
+
 - 2026-12-01 **1.0.8**
     - The end-to-end run tags the built image `mwaeckerlin/paperclip` under a tag of its own before it starts, and the stack uses that tag, so a build of another checkout that moves the shared tag does not change the image under test
 
