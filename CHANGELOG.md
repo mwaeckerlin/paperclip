@@ -1,4 +1,5 @@
-# Changelog
+- 2026-10-27 **1.0.2**
+    - The README separates user access, installation, configuration and internals; the feature list distinguishes the secret file path from the value read by the application.
 
 - 2026-10-27 **1.0.1**
     - The test of the websocket upgrade reads a chunked answer as well, which Paperclip sends on arm64, so the image is published for both architectures

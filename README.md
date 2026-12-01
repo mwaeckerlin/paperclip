@@ -1,14 +1,20 @@
-# Paperclip Docker Image
+# Paperclip
 
-[mwaeckerlin/paperclip] runs [Paperclip], the open source work manager for AI agents, from the upstream image `ghcr.io/paperclipai/paperclip`, at the root of its address or below a path of its own such as `https://swarm-01/paperclip/`.
+[mwaeckerlin/paperclip] runs [Paperclip], the open-source work manager for AI agents, at the root of a website or below a shared path such as `https://swarm-01/paperclip/`.
 
-Upstream serves Paperclip at the root only: its interface requests every page, asset and API call root-absolute, and its documentation names no base path setting. This image builds the same release so that the server itself serves everything below `PAPERCLIP_BASE_PATH`: the page, the assets, every API call, the websockets and server-sent events, and its redirects. The reverse proxy forwards the path unchanged, with no StripPrefix and no rewriting of pages or bundles.
+Host the application behind an existing reverse proxy with `PAPERCLIP_BASE_PATH`. Pages, assets, API calls, WebSockets, server-sent events and redirects use that path. The proxy forwards requests unchanged, without StripPrefix or response rewriting.
 
 All features are listed in [FEATURES.md](FEATURES.md), all tests in [TESTS.md](TESTS.md).
 
-The image is a production service image and runs directly. It is built on the upstream application image and therefore keeps its Debian base, its shell and its command line tools: the agents Paperclip runs start them.
+The production image uses `ghcr.io/paperclipai/paperclip` and keeps its Debian base, shell and command-line tools because the agents run those tools.
 
-## Usage
+## Use
+
+Open the URL provided by the administrator and sign in to Paperclip. The application works at the root and below its configured base path. The first administrator creates and claims the instance during [installation](#installation).
+
+## Administration
+
+### Installation
 
 ```bash
 printf '%s' "$(openssl rand -hex 32)" | docker secret create paperclip_better_auth_secret -
@@ -48,9 +54,7 @@ On the first visit Paperclip asks for the first admin: create an account on the 
 
 Without `PAPERCLIP_BASE_PATH`, Paperclip serves at the root as upstream does. [docker-compose.yml](docker-compose.yml) starts it that way on `http://localhost:3100`, with the secret from the environment variable `PAPERCLIP_BETTER_AUTH_SECRET`: `npm start`.
 
-## Administration
-
-### Environment Variables
+### Configuration
 
 | Variable | Default | Description |
 | --- | --- | --- |
@@ -63,7 +67,7 @@ Every other setting of Paperclip is an environment variable of upstream ([enviro
 
 The server listens on port 3100; another port outside is the port mapping of the deployment.
 
-### Checks at the Start
+### Startup checks
 
 The start stops with a message that names the variable when:
 
@@ -81,7 +85,7 @@ The container runs as `node` of the upstream image, uid 1000, gid 1000; the volu
 
 The image declares a `HEALTHCHECK`: healthy once `/api/health` reports `ok`, which Paperclip does when its start, its migrations and its recovery are done. The first start creates the database, so the start period is 10 minutes.
 
-### Migrating a Rewriting Stack
+### Migration
 
 A stack that ran upstream's image with a `command` that rewrote `index.html` and the bundles with `sed`, and a proxy with StripPrefix, drops all three: the stack sets `PAPERCLIP_BASE_PATH`, `PAPERCLIP_PUBLIC_URL` with the path and `BETTER_AUTH_SECRET_FILE`, leaves `command` and `entrypoint` to the image, and the proxy forwards the path unchanged. A `command` of the stack replaces the start of the image, and Paperclip then serves at the root only.
 
@@ -107,7 +111,9 @@ GitHub Actions builds the image and publishes it on Docker Hub on every push to 
 
 ## Internals
 
-### Base Path Mechanism
+### Base path mechanism
+
+The upstream interface uses root-absolute URLs and has no base path setting. This image rebuilds that release with support for `PAPERCLIP_BASE_PATH`.
 
 The build patches the release in the upstream image and builds its interface again; `bin/patch-upstream.mjs patch` names every text it replaces and how often upstream carries it, so a changed upstream stops the build with the file and the text, and `bin/patch-upstream.mjs verify` checks the result in the build and in the image test.
 
