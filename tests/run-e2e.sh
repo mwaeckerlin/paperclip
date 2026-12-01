@@ -16,7 +16,7 @@ FAIL=0
 # every run owns its compose project, its images and its owner label, so another
 # checkout or run is neither stopped nor deprived of its volumes and images
 export E2E_OWNER="paperclip-e2e-$$-$(date +%s)"
-export COMPOSE_PROJECT_NAME="${E2E_OWNER}" E2E_PROXY_IMAGE="${E2E_OWNER}-proxy" E2E_BROWSER_IMAGE="${E2E_OWNER}-browser"
+export COMPOSE_PROJECT_NAME="${E2E_OWNER}" E2E_PROXY_IMAGE="${E2E_OWNER}-proxy" E2E_BROWSER_IMAGE="${E2E_OWNER}-browser" E2E_APP_IMAGE="${E2E_OWNER}-app"
 
 # no container of the project carries another owner label; a failed listing
 # proves nothing, so it counts as not owned and the resources stay
@@ -30,10 +30,14 @@ owned() {
 cleanup() {
     owned || { echo "the project ${COMPOSE_PROJECT_NAME} holds a container of another owner and stays"; return 1; }
     "${COMPOSE[@]}" down -v --remove-orphans > /dev/null 2>&1
-    docker image rm "${E2E_PROXY_IMAGE}" "${E2E_BROWSER_IMAGE}" > /dev/null 2>&1 || true
+    docker image rm "${E2E_PROXY_IMAGE}" "${E2E_BROWSER_IMAGE}" "${E2E_APP_IMAGE}" > /dev/null 2>&1 || true
 }
 trap cleanup EXIT
 owned || exit 1
+
+# the image under test: the run holds it under a tag of its own from here on, so
+# a build of another checkout that moves the shared tag does not change what runs
+docker tag mwaeckerlin/paperclip "${E2E_APP_IMAGE}" || { echo "FAIL  the image mwaeckerlin/paperclip is not built, run npm run build"; exit 1; }
 
 wait_healthy() {
     local service="$1" id

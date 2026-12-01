@@ -13,7 +13,8 @@ services:
   # below the base path /paperclip, the way the deployment runs it
   paperclip:
     labels: *labels
-    image: mwaeckerlin/paperclip
+    image: ${E2E_APP_IMAGE:?run the stack through tests/run-e2e.sh}
+    pull_policy: never
     environment:
       PAPERCLIP_BASE_PATH: /paperclip
       PAPERCLIP_PUBLIC_URL: http://proxy:8080/paperclip
@@ -30,7 +31,8 @@ services:
   # the same image without a base path, at the root as upstream serves it
   paperclip-root:
     labels: *labels
-    image: mwaeckerlin/paperclip
+    image: ${E2E_APP_IMAGE:?run the stack through tests/run-e2e.sh}
+    pull_policy: never
     environment:
       PAPERCLIP_PUBLIC_URL: http://paperclip-root:3100
       BETTER_AUTH_SECRET_FILE: /run/secrets/better_auth_secret

@@ -1,5 +1,8 @@
 # Changelog
 
+- 2026-12-01 **1.0.8**
+    - The end-to-end run tags the built image `mwaeckerlin/paperclip` under a tag of its own before it starts, and the stack uses that tag, so a build of another checkout that moves the shared tag does not change the image under test
+
 - 2026-12-01 **1.0.7**
     - A push never cancels a run that a person started by hand
 
