@@ -18,11 +18,14 @@ FAIL=0
 export E2E_OWNER="paperclip-e2e-$$-$(date +%s)"
 export COMPOSE_PROJECT_NAME="${E2E_OWNER}" E2E_PROXY_IMAGE="${E2E_OWNER}-proxy" E2E_BROWSER_IMAGE="${E2E_OWNER}-browser"
 
-# no container of the project carries another owner label
+# no container of the project carries another owner label; a failed listing
+# proves nothing, so it counts as not owned and the resources stay
 owned() {
-    local foreign
-    foreign=$(docker ps -a --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" --format '{{.Label "paperclip.e2e-owner"}}' | grep -c -v -x "${E2E_OWNER}")
-    [[ "${foreign}" == 0 ]]
+    local listing
+    listing=$(docker ps -a --filter "label=com.docker.compose.project=${COMPOSE_PROJECT_NAME}" --format '{{.Label "paperclip.e2e-owner"}}') || return 1
+    [[ -z "${listing}" ]] && return 0
+    grep -q -v -x "${E2E_OWNER}" <<< "${listing}"
+    [[ $? -eq 1 ]]
 }
 cleanup() {
     owned || { echo "the project ${COMPOSE_PROJECT_NAME} holds a container of another owner and stays"; return 1; }

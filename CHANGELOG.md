@@ -1,10 +1,14 @@
 # Changelog
 
+- 2026-12-01 **1.0.4**
+    - The end-to-end run keeps its stack when it cannot read the owner labels of the containers: a failed listing no longer counts as «no foreign container»
+    - The browser image of the end-to-end test installs `libatomic1`, which Playwright's driver needs and `python:slim` no longer carries, so the image builds again on both architectures
+
 - 2026-12-01 **1.0.3**
     - A redirect gets the base path in front exactly once: a response that already held a header and then wrote `Location` with `writeHead` had received `/paperclip/paperclip/login`, now it receives `/paperclip/login`
     - Each end-to-end run owns its compose project, its images of the proxy and the browser and an owner label, removes only containers that carry its owner, and labels its containers for the machine queue, so a second checkout or a concurrent run keeps its containers, volumes and images
 
-- 2026-10-27 **1.0.2**
+- 2026-12-01 **1.0.2**
     - The README separates user access, installation, configuration and internals; the feature list distinguishes the secret file path from the value read by the application.
 
 - 2026-10-27 **1.0.1**
