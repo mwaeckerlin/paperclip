@@ -100,12 +100,15 @@ npm run build
 npm test
 ```
 
+The image contract does not build the image; it checks the image of the last `npm run build`.
+
 `npm test` runs, and fails on any single error:
 
 1. **Docs contract** (`tests/docs-contract.sh`): every feature has a test, no test is skipped.
-2. **Unit tests** (`npm run test:unit`, the Node.js test runner): the settings and helpers of `app/configuration.mjs`, the request handling of `app/serve.mjs` on a real HTTP server of node, and the patches of `bin/patch-upstream.mjs` on the files of the upstream release.
-3. **Image contract** (`tests/image-contract.sh`): the user, the start, the health check, the volume, the patches checked in the built image, and the start stopping on every wrong setting.
-4. **End to end** (`tests/run-e2e.sh`): the image below `/paperclip` behind Traefik with ``PathPrefix(`/paperclip`)`` and without StripPrefix, and the image at the root, on a network without internet access; Chromium signs up, claims the instance, signs in, and every request of the page stays below `/paperclip`, and the account signs in again from a new container on the same volume.
+2. **Pipeline contract** (`tests/pipeline-contract.sh`): no npm script of the tests builds an image.
+3. **Unit tests** (`npm run test:unit`, the Node.js test runner): the settings and helpers of `app/configuration.mjs`, the request handling of `app/serve.mjs` on a real HTTP server of node, and the patches of `bin/patch-upstream.mjs` on the files of the upstream release.
+4. **Image contract** (`tests/image-contract.sh`): the user, the start, the health check, the volume, the patches checked in the built image, and the start stopping on every wrong setting.
+5. **End to end** (`tests/run-e2e.sh`): the image below `/paperclip` behind Traefik with ``PathPrefix(`/paperclip`)`` and without StripPrefix, and the image at the root, on a network without internet access; Chromium signs up, claims the instance, signs in, and every request of the page stays below `/paperclip`, and the account signs in again from a new container on the same volume.
 
 GitHub Actions builds the image and publishes it on Docker Hub on every push to the default branch and when the upstream image changed ([.github/workflows/docker.yml](.github/workflows/docker.yml), the reusable workflow of [mwaeckerlin/scratch]), natively for `linux/amd64` and `linux/arm64`, with the tags `latest`, `<version>`, `<YYYYMMDD>` and `<version>-<YYYYMMDD>`.
 

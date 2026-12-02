@@ -1,5 +1,8 @@
 # Changelog
 
+- 2026-12-01 **1.0.12**
+    - `npm test` no longer builds the image with `npm run build` before the image contract, which checks the image of the build; the extra build resolved the parent images again and could build the whole image a second time in the pipeline
+
 - 2026-12-01 **1.0.11**
     - The end-to-end run builds the image under test itself: the build of the test stack gives it the tag of the run and the product tag `mwaeckerlin/paperclip` at once, and every service uses the tag of the run, so the image that runs is the image of that build and the pipeline publishes it; the retagging of the shared tag at the start of the run of 1.0.8 is gone
 

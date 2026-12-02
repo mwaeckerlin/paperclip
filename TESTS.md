@@ -74,4 +74,5 @@ Register of all tests, grouped by kind and sorted by the [FEATURES.md](FEATURES.
 
 ## Workflow contract
 
+- **F11** `tests/pipeline-contract.sh` › test_reads_built_image — no npm script named `test` or `test:*`, no pre or post script and no script they call with `npm run` builds an image, so the test step of the pipeline tests the image of its build step (regression: `npm run build` inside `test:image` built the image a second time and resolved its parent images again).
 - **F11** `tests/workflow-contract.sh` of `mwaeckerlin/scratch` — the reusable workflow builds and publishes the images a repository names for `amd64` and `arm64`; this repository calls it from `.github/workflows/docker.yml`.

@@ -76,7 +76,9 @@ secrets:
 
 volumes:
   data:
+    labels: *labels
 
 networks:
   e2e:
+    labels: *labels
     internal: true
