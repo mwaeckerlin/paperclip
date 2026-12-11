@@ -1,5 +1,8 @@
 # Changelog
 
+- 2026-12-11 **1.0.14**
+    - The end-to-end test of a wrong client secret counts the sign-ins that reach the provider by their state, so the forward of dex to its login form no longer counts as a second sign-in; 1.0.13 was not published because of it
+
 - 2026-12-11 **1.0.13**
     - Sign-in through OpenID Connect, such as Authentik: with `OIDC_ISSUER_URL`, `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET_FILE` the sign-in page shows the button «Sign in with Authentik» above the email and password form; the provider returns to `<PAPERCLIP_PUBLIC_URL>/api/auth/callback/oidc`, which the start writes to the log
     - The first sign-in through the provider with the email of an existing account asks for its password once and then links the two, so the account keeps its companies and its roles

@@ -1,7 +1,7 @@
 """Sign-in through OpenID Connect with dex as the provider, in Chromium: below
 /paperclip with the provider button, and at the root (paperclip-sso) with the
 automatic redirect and a client secret dex does not know."""
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from playwright.sync_api import Page
 
@@ -186,5 +186,8 @@ def test_wrong_client_secret_ends_in_a_clear_error_and_no_session(page: Page):
     assert session_email(page) is None
     assert len([url for url in requested if urlparse(url).path == "/api/auth/sign-in/social"]) == 1
     assert urlparse(page.url).netloc == urlparse(SSO_URL).netloc
-    # one authorization request of Paperclip; dex itself then forwards to its login form
-    assert len([url for url in requested if urlparse(url).netloc == urlparse(DEX_URL).netloc and "client_id=paperclip" in url]) == 1
+    # one sign-in reached dex: every authorization request of Paperclip carries a
+    # new state, and the forwards of dex to its login form repeat it or carry none
+    states = {state for url in requested if urlparse(url).netloc == urlparse(DEX_URL).netloc
+              for state in parse_qs(urlparse(url).query).get("state", [])}
+    assert len(states) == 1, requested
