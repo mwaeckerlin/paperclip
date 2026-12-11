@@ -1,4 +1,5 @@
-"""Shared settings of the browser suite: addresses, readiness, the first admin.
+"""Shared settings of the browser suite: addresses, readiness, the first admin,
+the accounts of dex.
 
 The proxy and the containers are reached by their service names, which
 Chromium treats as insecure origins, so the service worker API does not exist
@@ -15,10 +16,13 @@ from urllib.parse import urlparse
 
 import pytest
 import requests
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 PROXY_URL = os.environ.get("PROXY_URL", "http://proxy:8080").rstrip("/")
 PREFIX = os.environ.get("PREFIX", "/paperclip")
 ROOT_URL = os.environ.get("ROOT_URL", "http://paperclip-root:3100").rstrip("/")
+SSO_URL = os.environ.get("SSO_URL", "http://paperclip-sso:3100").rstrip("/")
+DEX_URL = os.environ.get("DEX_URL", "http://dex:5556/dex").rstrip("/")
 LOCAL_PORT = 8080
 LOCAL_URL = f"http://localhost:{LOCAL_PORT}"
 APP = PROXY_URL + PREFIX + "/"
@@ -26,6 +30,12 @@ APP = PROXY_URL + PREFIX + "/"
 NAME = "E2E Admin"
 EMAIL = "admin@e2e.example"
 PASSWORD = "e2e-password-of-the-test-stack"
+
+# the accounts of dex (tests/e2e/dex/config.yaml): the email of the first admin,
+# one Paperclip does not know, and the email of a second account with a password
+OIDC_EMAIL = "oidc-user@e2e.example"
+SECOND_EMAIL = "second@e2e.example"
+DEX_PASSWORD = "e2e-oidc-password-of-the-test-stack"
 
 # every root-absolute URL the rendered document names, in any element
 ROOT_ABSOLUTE_URLS = """() => [...document.querySelectorAll('[src],[href],[action]')]
@@ -46,6 +56,21 @@ def wait_for(url, timeout=300):
             last = error
         time.sleep(2)
     raise TimeoutError(f"{url} did not report ok within {timeout}s: {last}")
+
+
+def wait_for_discovery(url, timeout=120):
+    deadline = time.time() + timeout
+    last = None
+    while time.time() < deadline:
+        try:
+            response = requests.get(url, timeout=5)
+            if response.status_code == 200 and response.json().get("issuer"):
+                return
+            last = f"status {response.status_code}: {response.text[:200]}"
+        except (requests.RequestException, ValueError) as error:
+            last = error
+        time.sleep(2)
+    raise TimeoutError(f"{url} named no issuer within {timeout}s: {last}")
 
 
 def below(url, prefix=PREFIX):
@@ -93,7 +118,7 @@ def sign_in(page, origin, prefix):
     page.fill("#email", EMAIL)
     page.fill("#password", PASSWORD)
     with page.expect_response(lambda response: "/api/auth/sign-in" in response.url) as answer:
-        page.get_by_role("button", name="Sign In").click()
+        page.get_by_role("button", name="Sign In", exact=True).click()
     response = answer.value
     assert response.ok, f"sign-in answered {response.status}: {response.text()[:300]}"
     page.wait_for_url(lambda url: not urlparse(url).path.startswith(prefix + "/auth"), timeout=30000)
@@ -101,6 +126,33 @@ def sign_in(page, origin, prefix):
 
 def session_email(page):
     return page.evaluate("fetch('/api/auth/get-session', { credentials: 'include' }).then(r => r.json()).then(s => s && s.user && s.user.email)")
+
+
+def session_user_id(page):
+    return page.evaluate("fetch('/api/auth/get-session', { credentials: 'include' }).then(r => r.json()).then(s => s && s.user && s.user.id)")
+
+
+def api_status(page, path):
+    """The status the server answers the session of the page for a GET of path."""
+    return page.evaluate("path => fetch(path, { credentials: 'include' }).then(r => r.status)", path)
+
+
+def dex_sign_in(page, email):
+    """On the login form of dex, which the sign-in through OpenID Connect
+    opened: dex signs the account in and returns to Paperclip."""
+    dex = urlparse(DEX_URL).netloc
+    page.wait_for_url(lambda url: urlparse(url).netloc == dex, timeout=30000)
+    try:
+        page.locator("#login").wait_for(timeout=30000)
+    except PlaywrightTimeoutError:
+        # a dex that keeps a login session of this browser returns without its form
+        if urlparse(page.url).netloc != dex:
+            return
+        raise
+    page.fill("#login", email)
+    page.fill("#password", DEX_PASSWORD)
+    page.click("#submit-login")
+    page.wait_for_url(lambda url: urlparse(url).netloc != urlparse(DEX_URL).netloc, timeout=30000)
 
 
 class Forward(socketserver.BaseRequestHandler):
@@ -136,6 +188,8 @@ class Server(socketserver.ThreadingTCPServer):
 def services_ready():
     wait_for(PROXY_URL + PREFIX + "/api/health")
     wait_for(ROOT_URL + "/api/health")
+    wait_for(SSO_URL + "/api/health")
+    wait_for_discovery(DEX_URL + "/.well-known/openid-configuration")
     server = Server(("127.0.0.1", LOCAL_PORT), Forward)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     wait_for(LOCAL_URL + PREFIX + "/api/health")

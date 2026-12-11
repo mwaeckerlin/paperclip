@@ -4,6 +4,8 @@
 
 Host the application behind an existing reverse proxy with `PAPERCLIP_BASE_PATH`. Pages, assets, API calls, WebSockets, server-sent events and redirects use that path. The proxy forwards requests unchanged, without StripPrefix or response rewriting.
 
+With `OIDC_ISSUER_URL`, users sign in with the account of an OpenID Connect provider such as Authentik, beside the email and password of Paperclip.
+
 All features are listed in [FEATURES.md](FEATURES.md), all tests in [TESTS.md](TESTS.md).
 
 The production image uses `ghcr.io/paperclipai/paperclip` and keeps its Debian base, shell and command-line tools because the agents run those tools.
@@ -11,6 +13,8 @@ The production image uses `ghcr.io/paperclipai/paperclip` and keeps its Debian b
 ## Use
 
 Open the URL provided by the administrator and sign in to Paperclip. The application works at the root and below its configured base path. The first administrator creates and claims the instance during [installation](#installation).
+
+Where the administrator set up [sign-in through OpenID Connect](#sign-in-through-openid-connect), the sign-in page shows the button «Sign in with Authentik» above the email and password form. The first sign-in through the provider with the email of an existing Paperclip account asks for the password of that account once; Paperclip then links the two, and from then on the provider signs in to that account with its companies and roles. The password keeps working.
 
 ## Administration
 
@@ -62,10 +66,46 @@ Without `PAPERCLIP_BASE_PATH`, Paperclip serves at the root as upstream does. [d
 | `PAPERCLIP_PUBLIC_URL` | *(empty)* | Address users open, with the base path, such as `https://swarm-01/paperclip`; Paperclip builds the links it hands out and the API address of its agents from it |
 | `BETTER_AUTH_SECRET_FILE` | *(empty)* | File with the secret that signs the sessions, a Docker secret such as `/run/secrets/paperclip_better_auth_secret` |
 | `BETTER_AUTH_SECRET` | *(empty)* | The same secret as a value, for a deployment without Docker secrets; set one of the two |
+| `OIDC_ISSUER_URL` | *(empty)* | Issuer of the OpenID Connect provider, such as `https://auth.example.com/application/o/paperclip/`; set, it switches the sign-in through OpenID Connect on, and Paperclip reads the endpoints from `<issuer>/.well-known/openid-configuration` |
+| `OIDC_CLIENT_ID` | *(empty)* | Client ID of Paperclip at the provider; required with `OIDC_ISSUER_URL` |
+| `OIDC_CLIENT_SECRET_FILE` | *(empty)* | File with the client secret, a Docker secret such as `/run/secrets/paperclip_oidc_client_secret`; required with `OIDC_ISSUER_URL` |
+| `OIDC_SCOPES` | `openid profile email` | Scopes Paperclip requests, separated by spaces or commas |
+| `OIDC_PROVIDER_NAME` | `Authentik` | Name on the button «Sign in with …» and in the error messages |
+| `OIDC_AUTO_REDIRECT` | `false` | `true` opens the provider at once when the sign-in page opens |
 
 Every other setting of Paperclip is an environment variable of upstream ([environment variables]). The upstream image presets `PAPERCLIP_DEPLOYMENT_MODE=authenticated`, `PAPERCLIP_DEPLOYMENT_EXPOSURE=private` and `PAPERCLIP_HOME=/paperclip`. Paperclip accepts requests for the host name of `PAPERCLIP_PUBLIC_URL` and for `localhost`; further host names go into `PAPERCLIP_ALLOWED_HOSTNAMES`, comma-separated.
 
 The server listens on port 3100; another port outside is the port mapping of the deployment.
+
+### Sign-in through OpenID Connect
+
+The provider returns to the redirect URI `<PAPERCLIP_PUBLIC_URL>/api/auth/callback/oidc`, such as `https://swarm-01/paperclip/api/auth/callback/oidc`; the start writes it to the log. `PAPERCLIP_PUBLIC_URL` is required with `OIDC_ISSUER_URL`.
+
+In Authentik, create an OAuth2/OpenID provider of client type confidential with that redirect URI and a signing key, and an application for it; the issuer is `https://<authentik host>/application/o/<application slug>/`, and the client secret goes into a Docker secret:
+
+```bash
+printf '%s' 'the client secret from Authentik' | docker secret create paperclip_oidc_client_secret -
+```
+
+The service of the [installation](#installation) then gets:
+
+```yaml
+    environment:
+      OIDC_ISSUER_URL: https://auth.example.com/application/o/paperclip/
+      OIDC_CLIENT_ID: the client ID from Authentik
+      OIDC_CLIENT_SECRET_FILE: /run/secrets/paperclip_oidc_client_secret
+    secrets:
+      - paperclip_better_auth_secret
+      - paperclip_oidc_client_secret
+```
+
+and the stack declares the secret `paperclip_oidc_client_secret` as `external: true`.
+
+Paperclip uses the authorization code flow with PKCE and accepts only an ID token signed with a key of the provider's `jwks_uri`. A provider email that no Paperclip account has creates a new account without companies and without the instance admin role, unless Paperclip's own setting closes the sign-up, which then holds for the provider too. A provider email that an existing account has links nothing by itself: the sign-in page asks for the password of that account once, then links the provider account to it. Paperclip never takes the email claim of the provider as proof of an existing account, and it trusts no header of the proxy, such as `X-authentik-email`.
+
+With `OIDC_AUTO_REDIRECT=true` the sign-in page opens the provider without showing its form. After a sign-out the browser lands on the sign-in page and goes to the provider again, which signs the user in at once while its own session lasts. When the provider returns with an error, the page shows the error and its form and does not open the provider again. Within 30 seconds after an automatic redirect, the same browser tab gets the form and the button instead of a second redirect, so a session cookie the browser does not keep ends on the sign-in page and not in a loop.
+
+`OIDC_ISSUER_URL` accepts `http` for a closed test network, and the start then logs a warning: discovery and the signing keys of the provider travel without TLS, so anybody on the path could hand Paperclip keys of his own. Use `https` everywhere else.
 
 ### Startup checks
 
@@ -73,7 +113,10 @@ The start stops with a message that names the variable when:
 
 - `PAPERCLIP_BASE_PATH` is no path of letters, digits and `. _ ~ -` segments with a leading slash, such as `paperclip`, `/a b` or `/x/../y`;
 - `PAPERCLIP_PUBLIC_URL` is set and its path differs from `PAPERCLIP_BASE_PATH`; the message names the address to set;
-- `BETTER_AUTH_SECRET_FILE` names a file that is missing or empty, or `BETTER_AUTH_SECRET` is set as well.
+- `BETTER_AUTH_SECRET_FILE` names a file that is missing or empty, or `BETTER_AUTH_SECRET` is set as well;
+- `OIDC_ISSUER_URL` is set and `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET_FILE` or `PAPERCLIP_PUBLIC_URL` is not, or the file of `OIDC_CLIENT_SECRET_FILE` is missing or empty;
+- `OIDC_ISSUER_URL` or `PAPERCLIP_PUBLIC_URL` is no http or https address while `OIDC_ISSUER_URL` is set;
+- `OIDC_AUTO_REDIRECT` is neither `true` nor `false`.
 
 ### Volume
 
@@ -106,9 +149,9 @@ The image contract does not build the image; it checks the image of the last `np
 
 1. **Docs contract** (`tests/docs-contract.sh`): every feature has a test, no test is skipped.
 2. **Pipeline contract** (`tests/pipeline-contract.sh`): no npm script of the tests builds an image.
-3. **Unit tests** (`npm run test:unit`, the Node.js test runner): the settings and helpers of `app/configuration.mjs`, the request handling of `app/serve.mjs` on a real HTTP server of node, and the patches of `bin/patch-upstream.mjs` on the files of the upstream release.
+3. **Unit tests** (`npm run test:unit`, the Node.js test runner): the settings and helpers of `app/configuration.mjs`, the request handling of `app/serve.mjs` on a real HTTP server of node, and the patches of `bin/patch-upstream.mjs` on the files of the upstream release, the sign-in page and Better Auth included.
 4. **Image contract** (`tests/image-contract.sh`): the user, the start, the health check, the volume, the patches checked in the built image, and the start stopping on every wrong setting.
-5. **End to end** (`tests/run-e2e.sh`): the image below `/paperclip` behind Traefik with ``PathPrefix(`/paperclip`)`` and without StripPrefix, and the image at the root, on a network without internet access; Chromium signs up, claims the instance, signs in, and every request of the page stays below `/paperclip`, and the account signs in again from a new container on the same volume.
+5. **End to end** (`tests/run-e2e.sh`): the image below `/paperclip` behind Traefik with ``PathPrefix(`/paperclip`)`` and without StripPrefix, and the image at the root, on a network without internet access, with [dex] as OpenID Connect provider (`tests/e2e/dex`, its configuration copied into its image); Chromium signs up, claims the instance, signs in, and every request of the page stays below `/paperclip`; it signs in through dex, links the first admin after its password, opens dex at once from a third container with `OIDC_AUTO_REDIRECT=true` whose client secret dex does not know, and the account signs in again from a new container on the same volume.
 
 GitHub Actions builds the image and publishes it on Docker Hub on every push to the default branch and when the upstream image changed ([.github/workflows/docker.yml](.github/workflows/docker.yml), the reusable workflow of [mwaeckerlin/scratch]), natively for `linux/amd64` and `linux/arm64`, with the tags `latest`, `<version>`, `<YYYYMMDD>` and `<version>-<YYYYMMDD>`.
 
@@ -127,6 +170,11 @@ The build patches the release in the upstream image and builds its interface aga
 - **Server** (`app/serve.mjs`, loaded with `node --import` ahead of Paperclip): Paperclip runs one HTTP server for the page, the API, the events and the websockets. The module takes the base path off every request and websocket upgrade below it before Paperclip's routes see it, puts it in front of every root-absolute `Location` of the answer, and answers the bare path with a redirect to its slash form. Requests outside the base path reach Paperclip unchanged, for the health check and for the agents in the container that address it at the root.
 - **Sign-in** (`server/dist/auth/better-auth.js`): Better Auth takes a path in its base URL as the path of its own routes. Below a base path it gets the origin of `PAPERCLIP_PUBLIC_URL`, and its routes stay `/api/auth/…` below the base path, where Paperclip mounts them.
 
+### OpenID Connect
+
+- **Server** (`server/dist/auth/better-auth.js`, `app/configuration.mjs`): with `OIDC_ISSUER_URL`, the patch adds the `genericOAuth` plugin of Better Auth with the provider ID `oidc` before upstream creates its instance. The plugin reads the discovery document, verifies the ID token against the `jwks_uri` and checks state, nonce and PKCE. Its redirect URI is set from `PAPERCLIP_PUBLIC_URL`, because Better Auth gets only the origin as its base URL. Account linking is on with implicit linking off, so a provider email of an existing account ends in `account_not_linked`; the provider is trusted for an explicit link from a session through `/api/auth/link-social`. Errors of the return go to `/auth` with `error` and `error_description`; this error address of Better Auth holds for every redirect of Better Auth that fails, and in Paperclip those are the sign-in and the link through the provider. The provider gets upstream's setting that closes the sign-up.
+- **Sign-in page** (`ui/src/pages/Auth.tsx`, `server/dist/ui-branding.js`): the page head carries the provider ID, its name and the automatic redirect as `meta` tags. The patched page starts the sign-in through `/api/auth/sign-in/social`, shows the button and the error messages, and after `account_not_linked` signs in with the password and then starts `/api/auth/link-social`.
+
 ### Limitations
 
 - The service worker of upstream caches the hashed assets for an offline start only when they lie at `/assets/`; below a base path it passes every request to the network.
@@ -141,3 +189,4 @@ The MIT licence in [LICENSE](LICENSE) covers the files of this repository. Paper
 [Paperclip]: https://github.com/paperclipai/paperclip
 [environment variables]: https://docs.paperclip.ing/deploy/environment-variables
 [mwaeckerlin/scratch]: https://github.com/mwaeckerlin/scratch
+[dex]: https://dexidp.io

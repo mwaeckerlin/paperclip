@@ -153,11 +153,40 @@ test("the Better Auth secret comes from its file, and the file variable is gone"
   assert.deepEqual(await (await fetch(`http://127.0.0.1:${port}/x`)).json(), { url: "/x", secret: "secret-of-the-unit-test", file: null });
 });
 
+test("with OpenID Connect the start names the issuer and the redirect URI to register at the provider", async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "paperclip-serve-"));
+  t.after(() => fs.rmSync(directory, { recursive: true }));
+  const file = path.join(directory, "oidc_client_secret");
+  fs.writeFileSync(file, "client-secret-of-the-unit-test\n");
+  const server = start({
+    PAPERCLIP_BASE_PATH: "/paperclip",
+    PAPERCLIP_PUBLIC_URL: "https://swarm-01/paperclip",
+    OIDC_ISSUER_URL: "https://swarm-01/auth/application/o/paperclip/",
+    OIDC_CLIENT_ID: "paperclip",
+    OIDC_CLIENT_SECRET_FILE: file,
+  });
+  t.after(() => server.child.kill());
+  await server.ready;
+  assert.match(server.output(),
+    /paperclip: sign-in through OpenID Connect at https:\/\/swarm-01\/auth\/application\/o\/paperclip\/, redirect URI https:\/\/swarm-01\/paperclip\/api\/auth\/callback\/oidc\n/);
+  assert.doesNotMatch(server.output(), /without TLS/);
+
+  // an issuer without TLS starts, with a warning
+  const insecure = start({ PAPERCLIP_PUBLIC_URL: "http://paperclip:3100", OIDC_ISSUER_URL: "http://dex:5556/dex", OIDC_CLIENT_ID: "paperclip", OIDC_CLIENT_SECRET_FILE: file });
+  t.after(() => insecure.child.kill());
+  await insecure.ready;
+  assert.match(insecure.output(), /paperclip: warning: OIDC_ISSUER_URL is http; the discovery document and the signing keys of the provider travel without TLS/);
+});
+
 test("a wrong setting stops the start with a message that names it", async () => {
   for (const [env, message] of [
     [{ PAPERCLIP_BASE_PATH: "paperclip" }, /paperclip: configuration error: PAPERCLIP_BASE_PATH is "paperclip"/],
     [{ PAPERCLIP_BASE_PATH: "/paperclip", PAPERCLIP_PUBLIC_URL: "https://swarm-01/other" }, /PAPERCLIP_PUBLIC_URL is https:\/\/swarm-01\/other, its path "\/other" differs/],
     [{ BETTER_AUTH_SECRET_FILE: "/nonexistent/better_auth_secret" }, /BETTER_AUTH_SECRET_FILE names \/nonexistent\/better_auth_secret, which cannot be read: ENOENT/],
+    [{ OIDC_ISSUER_URL: "https://swarm-01/auth/application/o/paperclip/", OIDC_CLIENT_ID: "paperclip", OIDC_CLIENT_SECRET_FILE: "/nonexistent/oidc_client_secret" },
+      /OIDC_ISSUER_URL is set and PAPERCLIP_PUBLIC_URL is not/],
+    [{ PAPERCLIP_PUBLIC_URL: "https://swarm-01", OIDC_ISSUER_URL: "https://swarm-01/auth/application/o/paperclip/", OIDC_CLIENT_ID: "paperclip", OIDC_CLIENT_SECRET_FILE: "/nonexistent/oidc_client_secret" },
+      /paperclip: configuration error: OIDC_CLIENT_SECRET_FILE names \/nonexistent\/oidc_client_secret, which cannot be read: ENOENT/],
   ]) {
     const { code, output } = await exited(env);
     assert.equal(code, 1, output);

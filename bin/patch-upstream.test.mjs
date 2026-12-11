@@ -1,7 +1,7 @@
-// Unit tests of bin/patch-upstream.mjs on the files of the upstream release
-// v2026.1023.0 in bin/fixtures (better-auth.ts is the function the patch
-// touches), and of the checks of the built result on a built tree in a
-// temporary directory.
+// Unit tests of bin/patch-upstream.mjs on the files of the upstream release in
+// bin/fixtures: Auth.tsx and the compiled better-auth.js of v2026.1207.0, the
+// others of v2026.1023.0; and of the checks of the built result on a built
+// tree in a temporary directory.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -46,15 +46,48 @@ test("the page of the server gets the base path ahead of its URLs and the placeh
   assert.doesNotMatch(patched, /href="\/favicon/);
   assert.match(patched, /\nfunction upstreamRenderRuntimeBrandingMeta\(branding: WorktreeUiBranding\)/);
   assert.match(patched, /\nfunction upstreamApplyUiBranding\(html: string/);
-  assert.match(patched, /import \{ basePathHead as paperclipBasePathHead, fillBasePath as paperclipFillBasePath \} from "\/opt\/paperclip-base-path\/configuration\.mjs";/);
-  assert.match(patched, /export function renderRuntimeBrandingMeta\(branding\) \{\n {2}return \[paperclipBasePathHead\(\), upstreamRenderRuntimeBrandingMeta\(branding\)\]\.filter\(Boolean\)\.join\("\\n"\);\n\}/);
+  assert.match(patched, /import \{ basePathHead as paperclipBasePathHead, fillBasePath as paperclipFillBasePath, oidcHead as paperclipOidcHead \} from "\/opt\/paperclip-base-path\/configuration\.mjs";/);
+  assert.match(patched, /export function renderRuntimeBrandingMeta\(branding\) \{\n {2}return \[paperclipBasePathHead\(\), paperclipOidcHead\(\), upstreamRenderRuntimeBrandingMeta\(branding\)\]\.filter\(Boolean\)\.join\("\\n"\);\n\}/);
   assert.match(patched, /export function applyUiBranding\(html, env = process\.env\) \{\n {2}return paperclipFillBasePath\(upstreamApplyUiBranding\(html, env\), env\);\n\}/);
 });
 
 test("Better Auth gets its base URL through authBaseUrl", () => {
-  const patched = patchText("server/dist/auth/better-auth.js", fixture("better-auth.ts"), patchOf("server/dist/auth/better-auth.js"));
+  const patched = patchText("server/dist/auth/better-auth.js", fixture("better-auth.js"), patchOf("server/dist/auth/better-auth.js"));
   assert.match(patched, /baseURL: authBaseUrl\(baseUrl\),/);
-  assert.match(patched, /import \{ authBaseUrl \} from "\/opt\/paperclip-base-path\/configuration\.mjs";/);
+  assert.match(patched, /import \{ authBaseUrl, oidcAuthConfig as paperclipOidcAuthConfig \} from "\/opt\/paperclip-base-path\/configuration\.mjs";/);
+});
+
+test("Better Auth gets the OpenID Connect provider before upstream creates its instance", () => {
+  const patched = patchText("server/dist/auth/better-auth.js", fixture("better-auth.js"), patchOf("server/dist/auth/better-auth.js"));
+  assert.match(patched, /\n {4}paperclipOidcAuthConfig\(authConfig, paperclipGenericOAuth\);\n {4}const defaultAuth = betterAuth\(authConfig\);\n/);
+  assert.match(patched, /import \{ genericOAuth as paperclipGenericOAuth \} from "better-auth\/plugins\/generic-oauth";/);
+  // the loopback instance of upstream copies the options, the provider included
+  assert.ok(patched.indexOf("paperclipOidcAuthConfig(authConfig") < patched.indexOf("const loopbackAuth = betterAuth({\n        ...authConfig,"));
+});
+
+test("the sign-in page offers the provider, starts it at once when told, shows its errors and links after the password", () => {
+  const patched = patchText("ui/src/pages/Auth.tsx", fixture("Auth.tsx"), patchOf("ui/src/pages/Auth.tsx"));
+  assert.match(patched, /\nfunction paperclipOidc\(\): PaperclipOidc \| null \{\n/);
+  assert.match(patched, /meta\("paperclip-oidc-provider-id"\)/);
+  assert.match(patched, /\nasync function paperclipStartOidc\(oidc: PaperclipOidc, path: PaperclipOidcPath, nextPath: string\)/);
+  assert.match(patched, /errorCallbackURL: "\/auth\?" \+ new URLSearchParams\(\{ next: nextPath \}\)\.toString\(\),/);
+  assert.match(patched, /\n {2}const oidc = useMemo\(paperclipOidc, \[\]\);\n {2}const oidcError = oidc \? searchParams\.get\("error"\) : null;\n/);
+  assert.match(patched, /\n {4}if \(session && !oidcError\) \{\n {6}clearCloudSignInAttempt\(\);/);
+  assert.match(patched, /if \(!oidc\?\.autoRedirect \|\| oidcError\) return;/);
+  assert.match(patched, /if \(paperclipOidcAutoAllowed\(\)\) beginOidc\("\/sign-in\/social"\);/);
+  assert.match(patched, /if \(oidc && oidcLink\) \{\n {10}setOidcRedirecting\(true\);\n {10}await paperclipStartOidc\(oidc, "\/link-social", nextPath\);\n {10}return "redirect";/);
+  assert.match(patched, /onSuccess: async \(result\) => \{\n {6}if \(result === "redirect"\) return;\n/);
+  assert.match(patched, /setError\(err instanceof PaperclipOidcError \? err\.message : describeError\(err\)\.body\);/);
+  for (const code of ["account_not_linked", "email_does_not_match", "signup_disabled", "invalid_code"]) {
+    assert.match(patched, new RegExp(`if \\(code === "${code}"\\) \\{\\n {4}return [^\\n]+\\n {2}\\}`), code);
+  }
+  assert.match(patched, /sessionStorage/);
+  // the rate limit of Better Auth names its wait
+  assert.match(patched, /if \(response\.status === 429\) \{\n {4}const seconds = Number\(response\.headers\.get\("X-Retry-After"\)\) \|\| 10;/);
+  assert.match(patched, /if \(healthQuery\.isLoading \|\| isSessionLoading \|\| \(session && !oidcError\) \|\| oidcRedirecting\) \{/);
+  assert.match(patched, /Sign in with \{oidc\.name\}\n {18}<\/Button>[\s\S]*\n {10}<form\n {12}className="mt-6 space-y-4"/);
+  // the email and password form of upstream stays
+  assert.match(patched, /action=\{mode === "sign_up" \? "\/api\/auth\/sign-up\/email" : "\/api\/auth\/sign-in\/email"\}/);
 });
 
 test("code upstream changed stops the build and names file and text", () => {
@@ -64,6 +97,10 @@ test("code upstream changed stops the build and names file and text", () => {
     /carries "href=\\"\/favicon" 3 times instead of 4/);
   const ui = patchOf("server/dist/ui-branding.js");
   assert.throws(() => patchText("server/dist/ui-branding.js", patchText("server/dist/ui-branding.js", fixture("ui-branding.ts"), ui), ui), /is patched already/);
+  assert.throws(() => patchText("ui/src/pages/Auth.tsx", fixture("Auth.tsx").replace("  if (healthQuery.isLoading || isSessionLoading || session) {", "  if (isSessionLoading || session) {"), patchOf("ui/src/pages/Auth.tsx")),
+    /ui\/src\/pages\/Auth\.tsx carries "if \(healthQuery\.isLoading \|\| isSessionLoading \|\| session\) \{" 0 times instead of 1/);
+  assert.throws(() => patchText("server/dist/auth/better-auth.js", fixture("better-auth.js").replace("const defaultAuth = betterAuth(authConfig);", "const defaultAuth = createAuth(authConfig);"), patchOf("server/dist/auth/better-auth.js")),
+    /carries "const defaultAuth = betterAuth\(authConfig\);" 0 times instead of 1/);
 });
 
 test("the manifest addresses its icons and its start page relative to itself", () => {
@@ -91,6 +128,7 @@ function builtTree(t, change = () => {}) {
     "</head>",
   ].join("\n"));
   write("ui/dist/assets/index-abc.js", 'const u=(globalThis.__paperclipBasePath||"")+"/assets/logo-abc.svg";');
+  write("ui/dist/assets/Auth-abc.js", 'const p=e("paperclip-oidc-provider-id");');
   write("ui/dist/assets/index-abc.css", '@font-face{src:url(../fonts/InterVariable.woff2)}');
   write("ui/dist/site.webmanifest", relativeManifest(fixture("site.webmanifest")));
   write("ui/dist/paperclip-base-path.js", "");
@@ -113,6 +151,7 @@ test("every URL outside the base path in the built result is a finding that name
     write("ui/dist/index.html", '<head><link rel="modulepreload" href="/assets/IssueDetail-abc.js"><script type="module" src="/__PAPERCLIP_BASE_PATH__/assets/index-abc.js"></script></head>');
     write("ui/dist/assets/index-abc.css", '@font-face{src:url("/fonts/InterVariable.woff2")}');
     write("ui/dist/assets/chunk-abc.js", 'fetch("/__PAPERCLIP_BASE_PATH__/x")');
+    write("ui/dist/assets/Auth-abc.js", "const p=1;");
     write("ui/dist/site.webmanifest", fixture("site.webmanifest"));
     write("server/ui-dist/index.html", "");
     write("server/dist/auth/better-auth.js", "");
@@ -125,4 +164,5 @@ test("every URL outside the base path in the built result is a finding that name
   assert.match(findings, /a script in ui\/dist\/assets carries \/__PAPERCLIP_BASE_PATH__/);
   assert.match(findings, /ui\/dist\/site\.webmanifest names root-absolute URLs: \/, \/, \/, \/android-chrome-192x192\.png/);
   assert.match(findings, /server\/dist\/auth\/better-auth\.js is not patched/);
+  assert.match(findings, /no script in ui\/dist\/assets reads paperclip-oidc-provider-id: the sign-in page offers no OpenID Connect/);
 });

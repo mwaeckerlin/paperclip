@@ -1,0 +1,34 @@
+# dex for tests/run-e2e.sh: the client paperclip with the redirect URIs of the
+# instance below /paperclip and of paperclip-sso, and two accounts with the
+# password DEX_PASSWORD of tests/e2e/browser/conftest.py (bcrypt hash).
+issuer: http://dex:5556/dex
+storage:
+  type: memory
+web:
+  http: 0.0.0.0:5556
+oauth2:
+  skipApprovalScreen: true
+enablePasswordDB: true
+staticClients:
+  - id: paperclip
+    name: Paperclip
+    secretEnv: DEX_CLIENT_SECRET
+    redirectURIs:
+      - http://proxy:8080/paperclip/api/auth/callback/oidc
+      - http://paperclip-sso:3100/api/auth/callback/oidc
+staticPasswords:
+  # the email of the first admin of the instance below /paperclip
+  - email: admin@e2e.example
+    hash: "$2b$10$evTZPmM2ESsaFtho293ySuJGYb.Si/22zWXFKnCV4LgCf2P0ClYA2"
+    username: admin
+    userID: 6f1c1e1e-0b52-4c3c-9d6a-3f4f2b0e2e01
+  # an account Paperclip does not know yet
+  - email: oidc-user@e2e.example
+    hash: "$2b$10$evTZPmM2ESsaFtho293ySuJGYb.Si/22zWXFKnCV4LgCf2P0ClYA2"
+    username: oidc-user
+    userID: 6f1c1e1e-0b52-4c3c-9d6a-3f4f2b0e2e02
+  # the email of a second Paperclip account with a password
+  - email: second@e2e.example
+    hash: "$2b$10$evTZPmM2ESsaFtho293ySuJGYb.Si/22zWXFKnCV4LgCf2P0ClYA2"
+    username: second
+    userID: 6f1c1e1e-0b52-4c3c-9d6a-3f4f2b0e2e03

@@ -14,6 +14,8 @@ def test_the_page_names_its_assets_at_the_root():
     assert 'href="/favicon' in html
     assert "__PAPERCLIP_BASE_PATH__" not in html
     assert "paperclip-base-path.js" not in html
+    # without OIDC_ISSUER_URL the sign-in page gets no provider
+    assert "paperclip-oidc-provider" not in html
 
 
 def test_first_admin_signs_up_and_claims_at_the_root(admin_at_root):
@@ -28,6 +30,11 @@ def test_first_admin_signs_up_and_claims_at_the_root(admin_at_root):
 
 def test_sign_in_at_the_root(admin_at_root, page: Page):
     requested, _ = record(page)
+    page.goto(ROOT_URL + "/auth")
+    page.get_by_role("heading", name="Sign in to Paperclip").wait_for(timeout=30000)
+    # without OIDC_ISSUER_URL the sign-in page is upstream's: email and password only
+    assert page.get_by_text("Use your email and password to access this instance.").is_visible()
+    assert page.get_by_role("button", name="Sign in with").count() == 0
     sign_in(page, ROOT_URL, "")
     assert session_email(page) == EMAIL
     page.wait_for_load_state("networkidle")

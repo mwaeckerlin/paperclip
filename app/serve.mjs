@@ -1,5 +1,6 @@
 // Loaded by node before Paperclip (node --import): reads the Better Auth
-// secret from its Docker secret file, checks the settings, and serves every
+// secret from its Docker secret file, checks the settings, names the redirect
+// URI of the sign-in through OpenID Connect, and serves every
 // request below PAPERCLIP_BASE_PATH with the path Paperclip's routes expect.
 //
 // Paperclip runs one HTTP server for its pages, its API, its server-sent
@@ -9,6 +10,7 @@
 import http from "node:http";
 import {
   ConfigurationError,
+  checkOidc,
   checkPublicUrl,
   parseBasePath,
   prefixLocation,
@@ -17,14 +19,20 @@ import {
 } from "./configuration.mjs";
 
 let basePath;
+let oidc;
 try {
   secretFromFile(process.env, "BETTER_AUTH_SECRET");
   basePath = parseBasePath(process.env.PAPERCLIP_BASE_PATH);
   checkPublicUrl(basePath, process.env.PAPERCLIP_PUBLIC_URL);
+  oidc = checkOidc(process.env);
 } catch (error) {
   if (!(error instanceof ConfigurationError)) throw error;
   console.error(`paperclip: configuration error: ${error.message}`);
   process.exit(1);
+}
+if (oidc) console.log(`paperclip: sign-in through OpenID Connect at ${oidc.issuer}, redirect URI ${oidc.redirectUri}`);
+if (oidc && new URL(oidc.issuer).protocol === "http:") {
+  console.log("paperclip: warning: OIDC_ISSUER_URL is http; the discovery document and the signing keys of the provider travel without TLS, so use https outside a closed test network");
 }
 
 function prefixHeaders(headers) {

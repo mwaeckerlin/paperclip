@@ -1,5 +1,13 @@
 # Changelog
 
+- 2026-12-11 **1.0.13**
+    - Sign-in through OpenID Connect, such as Authentik: with `OIDC_ISSUER_URL`, `OIDC_CLIENT_ID` and `OIDC_CLIENT_SECRET_FILE` the sign-in page shows the button «Sign in with Authentik» above the email and password form; the provider returns to `<PAPERCLIP_PUBLIC_URL>/api/auth/callback/oidc`, which the start writes to the log
+    - The first sign-in through the provider with the email of an existing account asks for its password once and then links the two, so the account keeps its companies and its roles
+    - `OIDC_AUTO_REDIRECT=true` opens the provider at once from the sign-in page; `OIDC_PROVIDER_NAME` names it and `OIDC_SCOPES` sets its scopes
+    - A wrong client secret or another error of the provider ends on the sign-in page with a message that names the cause, without a session; a missing or wrong OpenID Connect setting stops the start with a message that names the variable
+    - Where Paperclip's own setting closes the sign-up, a provider account without a Paperclip account gets none either; too many sign-ins in a short time name the seconds to wait; an issuer without TLS starts with a warning
+    - Without `OIDC_ISSUER_URL` the sign-in stays as before
+
 - 2026-12-01 **1.0.12**
     - `npm test` no longer builds the image with `npm run build` before the image contract, which checks the image of the build; the extra build resolved the parent images again and could build the whole image a second time in the pipeline
 

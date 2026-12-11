@@ -1,10 +1,11 @@
-// Settings of the image and the helpers that serve Paperclip below a base path.
+// Settings of the image, the helpers that serve Paperclip below a base path,
+// and the sign-in through OpenID Connect.
 //
 // serve.mjs, which node loads before Paperclip (--import), checks the settings
 // once and installs the request handling; the upstream modules the build
 // patches (bin/patch-upstream.mjs) import the helpers for the page and for
-// Better Auth. Without PAPERCLIP_BASE_PATH every helper returns what upstream
-// has, so Paperclip serves at the root as before.
+// Better Auth. Without PAPERCLIP_BASE_PATH and OIDC_ISSUER_URL every helper
+// returns what upstream has, so Paperclip serves at the root as before.
 import { readFileSync } from "node:fs";
 
 // The placeholder the UI build writes in front of every URL of index.html;
@@ -56,6 +57,18 @@ export function checkPublicUrl(basePath, publicUrl) {
   }
 }
 
+// The content of the secret file that the variable fileVariable names.
+function readSecretFile(fileVariable, file) {
+  let value;
+  try {
+    value = readFileSync(file, "utf8").trim();
+  } catch (error) {
+    throw new ConfigurationError(`${fileVariable} names ${file}, which cannot be read: ${error.code ?? error.message}`);
+  }
+  if (!value) throw new ConfigurationError(`${fileVariable} names ${file}, which is empty`);
+  return value;
+}
+
 // NAME_FILE names a file whose content becomes NAME, as a Docker secret is
 // handed over; NAME_FILE is removed from the environment.
 export function secretFromFile(env, name) {
@@ -65,14 +78,127 @@ export function secretFromFile(env, name) {
   delete env[fileVariable];
   if (!file) return;
   if (env[name]) throw new ConfigurationError(`${name} and ${fileVariable} are both set; set one of them`);
-  let value;
+  env[name] = readSecretFile(fileVariable, file);
+}
+
+// The provider id of the sign-in through OpenID Connect: Better Auth routes it
+// at /api/auth/sign-in/social and /api/auth/callback/<id>, and the sign-in
+// page reads it from the head of the page.
+export const OIDC_PROVIDER_ID = "oidc";
+
+function absoluteHttpUrl(variable, value) {
+  let url;
   try {
-    value = readFileSync(file, "utf8").trim();
-  } catch (error) {
-    throw new ConfigurationError(`${fileVariable} names ${file}, which cannot be read: ${error.code ?? error.message}`);
+    url = new URL(value);
+  } catch {
+    throw new ConfigurationError(`${variable} is ${JSON.stringify(value)}, which is no URL`);
   }
-  if (!value) throw new ConfigurationError(`${fileVariable} names ${file}, which is empty`);
-  env[name] = value;
+  if (url.protocol !== "https:" && url.protocol !== "http:") {
+    throw new ConfigurationError(`${variable} is ${JSON.stringify(value)}; it must be an http or https address`);
+  }
+  return url;
+}
+
+// The settings of the sign-in through OpenID Connect, null without
+// OIDC_ISSUER_URL. The client secret stays in its file until oidcAuthConfig
+// reads it.
+export function oidcSettings(env = process.env) {
+  const issuer = (env.OIDC_ISSUER_URL ?? "").trim();
+  if (!issuer) return null;
+  absoluteHttpUrl("OIDC_ISSUER_URL", issuer);
+  const clientId = (env.OIDC_CLIENT_ID ?? "").trim();
+  if (!clientId) throw new ConfigurationError("OIDC_ISSUER_URL is set and OIDC_CLIENT_ID is not; set the client ID of Paperclip at the identity provider");
+  const clientSecretFile = (env.OIDC_CLIENT_SECRET_FILE ?? "").trim();
+  if (!clientSecretFile) {
+    throw new ConfigurationError(
+      "OIDC_ISSUER_URL is set and OIDC_CLIENT_SECRET_FILE is not; set it to the file of the client secret, such as /run/secrets/paperclip_oidc_client_secret",
+    );
+  }
+  const publicUrl = (env.PAPERCLIP_PUBLIC_URL ?? "").trim().replace(/\/+$/, "");
+  if (!publicUrl) {
+    throw new ConfigurationError(
+      `OIDC_ISSUER_URL is set and PAPERCLIP_PUBLIC_URL is not; the identity provider returns to <PAPERCLIP_PUBLIC_URL>/api/auth/callback/${OIDC_PROVIDER_ID}`,
+    );
+  }
+  absoluteHttpUrl("PAPERCLIP_PUBLIC_URL", publicUrl);
+  const scopes = (env.OIDC_SCOPES ?? "").split(/[\s,]+/).filter(Boolean);
+  const autoRedirect = (env.OIDC_AUTO_REDIRECT ?? "").trim().toLowerCase();
+  if (!["", "true", "false"].includes(autoRedirect)) {
+    throw new ConfigurationError(`OIDC_AUTO_REDIRECT is ${JSON.stringify(env.OIDC_AUTO_REDIRECT)}; set true or false`);
+  }
+  return {
+    issuer,
+    discoveryUrl: `${issuer.replace(/\/+$/, "")}/.well-known/openid-configuration`,
+    clientId,
+    clientSecretFile,
+    scopes: scopes.length ? scopes : ["openid", "profile", "email"],
+    providerName: (env.OIDC_PROVIDER_NAME ?? "").trim() || "Authentik",
+    autoRedirect: autoRedirect === "true",
+    redirectUri: `${publicUrl}/api/auth/callback/${OIDC_PROVIDER_ID}`,
+  };
+}
+
+// The start check: the settings, and the client secret in its file.
+export function checkOidc(env = process.env) {
+  const settings = oidcSettings(env);
+  if (settings) readSecretFile("OIDC_CLIENT_SECRET_FILE", settings.clientSecretFile);
+  return settings;
+}
+
+// Adds the sign-in through OpenID Connect to the Better Auth options of
+// upstream: the generic OAuth plugin of Better Auth with discovery, PKCE and a
+// verified ID token. A sign-in whose email belongs to an existing account
+// links nothing by itself: the account signs in with its password once, and
+// the sign-in page then links it from that session (link-social). Errors of
+// the provider's callback return to the sign-in page. Without
+// OIDC_ISSUER_URL the options stay as upstream sets them.
+export function oidcAuthConfig(authConfig, genericOAuth, env = process.env) {
+  const settings = oidcSettings(env);
+  if (!settings) return authConfig;
+  const provider = genericOAuth({
+    config: [
+      {
+        providerId: OIDC_PROVIDER_ID,
+        name: settings.providerName,
+        discoveryUrl: settings.discoveryUrl,
+        clientId: settings.clientId,
+        clientSecret: readSecretFile("OIDC_CLIENT_SECRET_FILE", settings.clientSecretFile),
+        scopes: settings.scopes,
+        redirectURI: settings.redirectUri,
+        pkce: true,
+        requireIdTokenVerification: true,
+        // upstream's switch that closes the sign-up closes it for the provider too
+        disableSignUp: Boolean(authConfig.emailAndPassword?.disableSignUp),
+      },
+    ],
+  });
+  authConfig.plugins = [...(authConfig.plugins ?? []), provider];
+  authConfig.account = {
+    ...authConfig.account,
+    accountLinking: {
+      ...authConfig.account?.accountLinking,
+      enabled: true,
+      disableImplicitLinking: true,
+      trustedProviders: [OIDC_PROVIDER_ID],
+    },
+  };
+  authConfig.onAPIError = { ...authConfig.onAPIError, errorURL: "/auth" };
+  return authConfig;
+}
+
+function escapeAttribute(value) {
+  return value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+// Head of the page with OpenID Connect: the provider the sign-in page offers.
+export function oidcHead(env = process.env) {
+  const settings = oidcSettings(env);
+  if (!settings) return "";
+  return [
+    `<meta name="paperclip-oidc-provider-id" content="${OIDC_PROVIDER_ID}" />`,
+    `<meta name="paperclip-oidc-provider" content="${escapeAttribute(settings.providerName)}" />`,
+    `<meta name="paperclip-oidc-auto-redirect" content="${settings.autoRedirect}" />`,
+  ].join("\n");
 }
 
 // Where a request path lies relative to the base path:

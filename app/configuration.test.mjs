@@ -9,8 +9,12 @@ import test from "node:test";
 import {
   authBaseUrl,
   basePathHead,
+  checkOidc,
   checkPublicUrl,
   fillBasePath,
+  oidcAuthConfig,
+  oidcHead,
+  oidcSettings,
   parseBasePath,
   prefixLocation,
   routeRequestUrl,
@@ -101,6 +105,113 @@ test("the page names the base path ahead of the bundle, and nothing at the root"
   assert.equal(basePathHead({}), "");
   assert.equal(basePathHead({ PAPERCLIP_BASE_PATH: "/paperclip" }),
     '<script>globalThis.__paperclipBasePath = "/paperclip";</script>\n<script src="/paperclip/paperclip-base-path.js"></script>');
+});
+
+// a client secret file of the unit test, removed after the test
+function secretFile(t, content) {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "paperclip-oidc-"));
+  t.after(() => fs.rmSync(directory, { recursive: true }));
+  const file = path.join(directory, "oidc_client_secret");
+  fs.writeFileSync(file, content);
+  return file;
+}
+
+const OIDC = {
+  PAPERCLIP_PUBLIC_URL: "https://swarm-01/paperclip/",
+  OIDC_ISSUER_URL: "https://swarm-01/auth/application/o/paperclip/",
+  OIDC_CLIENT_ID: "paperclip",
+  OIDC_CLIENT_SECRET_FILE: "/run/secrets/paperclip_oidc_client_secret",
+};
+
+// stands in for genericOAuth of Better Auth and returns the options it gets
+const genericOAuth = (options) => ({ id: "generic-oauth", options });
+
+test("without OIDC_ISSUER_URL there is no sign-in through OpenID Connect and the options of upstream stay", () => {
+  assert.equal(oidcSettings({}), null);
+  assert.equal(oidcSettings({ OIDC_ISSUER_URL: "  ", OIDC_CLIENT_ID: "x" }), null);
+  assert.equal(checkOidc({}), null);
+  assert.equal(oidcHead({}), "");
+  const upstream = { emailAndPassword: { enabled: true }, account: { additionalFields: { issuer: {} } } };
+  assert.deepEqual(oidcAuthConfig(structuredClone(upstream), genericOAuth, {}), upstream);
+});
+
+test("the OpenID Connect settings: discovery below the issuer, the redirect URI below the public address, the defaults", () => {
+  assert.deepEqual(oidcSettings(OIDC), {
+    issuer: "https://swarm-01/auth/application/o/paperclip/",
+    discoveryUrl: "https://swarm-01/auth/application/o/paperclip/.well-known/openid-configuration",
+    clientId: "paperclip",
+    clientSecretFile: "/run/secrets/paperclip_oidc_client_secret",
+    scopes: ["openid", "profile", "email"],
+    providerName: "Authentik",
+    autoRedirect: false,
+    redirectUri: "https://swarm-01/paperclip/api/auth/callback/oidc",
+  });
+  const set = oidcSettings({ ...OIDC, PAPERCLIP_PUBLIC_URL: "http://paperclip:3100", OIDC_SCOPES: "openid email, groups", OIDC_PROVIDER_NAME: " Keycloak ", OIDC_AUTO_REDIRECT: "TRUE" });
+  assert.deepEqual([set.scopes, set.providerName, set.autoRedirect, set.redirectUri], [["openid", "email", "groups"], "Keycloak", true, "http://paperclip:3100/api/auth/callback/oidc"]);
+  assert.equal(oidcSettings({ ...OIDC, OIDC_AUTO_REDIRECT: "false" }).autoRedirect, false);
+});
+
+test("a wrong OpenID Connect setting stops the start and names the variable", () => {
+  for (const [change, message] of [
+    [{ OIDC_ISSUER_URL: "swarm-01/auth" }, /OIDC_ISSUER_URL is "swarm-01\/auth", which is no URL/],
+    [{ OIDC_ISSUER_URL: "ftp://swarm-01/auth" }, /OIDC_ISSUER_URL is "ftp:\/\/swarm-01\/auth"; it must be an http or https address/],
+    [{ OIDC_CLIENT_ID: "" }, /OIDC_ISSUER_URL is set and OIDC_CLIENT_ID is not/],
+    [{ OIDC_CLIENT_SECRET_FILE: undefined }, /OIDC_ISSUER_URL is set and OIDC_CLIENT_SECRET_FILE is not; set it to the file of the client secret/],
+    [{ PAPERCLIP_PUBLIC_URL: "" }, /OIDC_ISSUER_URL is set and PAPERCLIP_PUBLIC_URL is not; the identity provider returns to <PAPERCLIP_PUBLIC_URL>\/api\/auth\/callback\/oidc/],
+    [{ PAPERCLIP_PUBLIC_URL: "swarm-01/paperclip" }, /PAPERCLIP_PUBLIC_URL is "swarm-01\/paperclip", which is no URL/],
+    [{ OIDC_AUTO_REDIRECT: "yes" }, /OIDC_AUTO_REDIRECT is "yes"; set true or false/],
+  ]) {
+    assert.throws(() => oidcSettings({ ...OIDC, ...change }), message, JSON.stringify(change));
+  }
+});
+
+test("the client secret of OpenID Connect comes from its file, and the start stops without it", (t) => {
+  const file = secretFile(t, "client-secret-of-the-unit-test\n");
+  assert.equal(checkOidc({ ...OIDC, OIDC_CLIENT_SECRET_FILE: file }).clientSecretFile, file);
+  assert.throws(() => checkOidc({ ...OIDC, OIDC_CLIENT_SECRET_FILE: secretFile(t, "\n") }), /OIDC_CLIENT_SECRET_FILE names .*oidc_client_secret, which is empty/);
+  assert.throws(() => checkOidc({ ...OIDC, OIDC_CLIENT_SECRET_FILE: "/nonexistent/oidc_client_secret" }),
+    /OIDC_CLIENT_SECRET_FILE names \/nonexistent\/oidc_client_secret, which cannot be read: ENOENT/);
+});
+
+test("Better Auth gets the provider with discovery, PKCE and a verified ID token, links only from a session, keeps a closed sign-up closed, and returns errors to the sign-in page", (t) => {
+  const env = { ...OIDC, OIDC_CLIENT_SECRET_FILE: secretFile(t, "client-secret-of-the-unit-test\n"), OIDC_PROVIDER_NAME: "Authentik" };
+  const handoff = { id: "workspace-login-handoff" };
+  const config = oidcAuthConfig({ plugins: [handoff], emailAndPassword: { enabled: true, disableSignUp: false }, account: { additionalFields: { issuer: {} } } }, genericOAuth, env);
+  assert.deepEqual(config.plugins, [handoff, {
+    id: "generic-oauth",
+    options: {
+      config: [{
+        providerId: "oidc",
+        name: "Authentik",
+        discoveryUrl: "https://swarm-01/auth/application/o/paperclip/.well-known/openid-configuration",
+        clientId: "paperclip",
+        clientSecret: "client-secret-of-the-unit-test",
+        scopes: ["openid", "profile", "email"],
+        redirectURI: "https://swarm-01/paperclip/api/auth/callback/oidc",
+        pkce: true,
+        requireIdTokenVerification: true,
+        disableSignUp: false,
+      }],
+    },
+  }]);
+  // an instance whose sign-up upstream closed creates no account for a new provider account
+  const closed = oidcAuthConfig({ emailAndPassword: { enabled: true, disableSignUp: true } }, genericOAuth, env);
+  assert.equal(closed.plugins[0].options.config[0].disableSignUp, true);
+  assert.deepEqual(config.account, {
+    additionalFields: { issuer: {} },
+    accountLinking: { enabled: true, disableImplicitLinking: true, trustedProviders: ["oidc"] },
+  });
+  assert.deepEqual(config.onAPIError, { errorURL: "/auth" });
+  assert.equal(oidcAuthConfig({}, genericOAuth, env).plugins.length, 1);
+});
+
+test("the page names the provider of OpenID Connect in its head, escaped", () => {
+  assert.equal(oidcHead({ ...OIDC, OIDC_PROVIDER_NAME: 'Auth "<b>" & co', OIDC_AUTO_REDIRECT: "true" }), [
+    '<meta name="paperclip-oidc-provider-id" content="oidc" />',
+    '<meta name="paperclip-oidc-provider" content="Auth &quot;&lt;b&gt;&quot; &amp; co" />',
+    '<meta name="paperclip-oidc-auto-redirect" content="true" />',
+  ].join("\n"));
+  assert.match(oidcHead(OIDC), /content="Authentik" \/>\n<meta name="paperclip-oidc-auto-redirect" content="false" \/>$/);
 });
 
 test("the placeholder of the build becomes the base path, and nothing at the root", () => {
