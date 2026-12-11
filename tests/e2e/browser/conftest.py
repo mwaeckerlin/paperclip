@@ -113,13 +113,33 @@ def sign_up_and_claim(page, origin, prefix):
     page.wait_for_url(lambda url: urlparse(url).path not in (prefix + "/", prefix + "/auth"), timeout=30000)
 
 
+def click_past_rate_limit(page, button, route, on_429=None):
+    """Click button and return the answer of the Better Auth route it calls.
+    Better Auth allows three sign-ins per route within 10 seconds, and in the
+    test network, where it finds no client address, for every client together;
+    the suite signs in faster than people do. On 429 on_429 checks the page,
+    and the test clicks again after the X-Retry-After of the server, at most
+    three times."""
+    for _ in range(4):
+        with page.expect_response(lambda response: urlparse(response.url).path.endswith(route)) as answer:
+            button.click()
+        if answer.value.status != 429:
+            return answer.value
+        if on_429:
+            on_429()
+        page.wait_for_timeout(1000 * (int(answer.value.headers.get("x-retry-after", "10")) + 1))
+    raise AssertionError(f"Better Auth refused {route} four times with 429")
+
+
+def sign_in_with_password(page, email=EMAIL):
+    page.fill("#email", email)
+    page.fill("#password", PASSWORD)
+    return click_past_rate_limit(page, page.get_by_role("button", name="Sign In", exact=True), "/api/auth/sign-in/email")
+
+
 def sign_in(page, origin, prefix):
     page.goto(origin + prefix + "/auth")
-    page.fill("#email", EMAIL)
-    page.fill("#password", PASSWORD)
-    with page.expect_response(lambda response: "/api/auth/sign-in" in response.url) as answer:
-        page.get_by_role("button", name="Sign In", exact=True).click()
-    response = answer.value
+    response = sign_in_with_password(page)
     assert response.ok, f"sign-in answered {response.status}: {response.text()[:300]}"
     page.wait_for_url(lambda url: not urlparse(url).path.startswith(prefix + "/auth"), timeout=30000)
 
@@ -141,7 +161,11 @@ def dex_sign_in(page, email):
     """On the login form of dex, which the sign-in through OpenID Connect
     opened: dex signs the account in and returns to Paperclip."""
     dex = urlparse(DEX_URL).netloc
-    page.wait_for_url(lambda url: urlparse(url).netloc == dex, timeout=30000)
+    try:
+        page.wait_for_url(lambda url: urlparse(url).netloc == dex, timeout=30000)
+    except PlaywrightTimeoutError as error:
+        alerts = page.get_by_role("alert").all_inner_texts()
+        raise AssertionError(f"the page did not open dex: it stays at {page.url}, alerts {alerts}") from error
     try:
         page.locator("#login").wait_for(timeout=30000)
     except PlaywrightTimeoutError:

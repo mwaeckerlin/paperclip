@@ -1,5 +1,8 @@
 # Changelog
 
+- 2026-12-12 **1.0.15**
+    - The end-to-end test of a wrong client secret counts the sign-ins that reach the provider by their PKCE code challenge, because the login form of dex carries a state of its own; the password sign-ins and the sign-up of the end-to-end tests click again after the wait that the rate limit of Better Auth names; 1.0.14 was not published because of it
+
 - 2026-12-11 **1.0.14**
     - The end-to-end test of a wrong client secret counts the sign-ins that reach the provider by their state, so the forward of dex to its login form no longer counts as a second sign-in; 1.0.13 was not published because of it
 

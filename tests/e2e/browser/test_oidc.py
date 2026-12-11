@@ -7,7 +7,8 @@ from playwright.sync_api import Page
 
 from conftest import (
     APP, DEX_URL, EMAIL, OIDC_EMAIL, PASSWORD, PREFIX, PROXY_URL, SECOND_EMAIL, SSO_URL,
-    api_status, below, dex_sign_in, record, session_email, session_user_id,
+    api_status, below, click_past_rate_limit, dex_sign_in, record, session_email, session_user_id,
+    sign_in_with_password,
 )
 
 # an account of Paperclip that is no instance admin gets 403 here
@@ -25,18 +26,11 @@ def in_paperclip(url):
 
 
 def start_sign_in(page, provider="Authentik"):
-    """Click the provider button. Better Auth allows three sign-ins per address
-    and route within 10 seconds, and the suite signs in faster than a person:
-    on its 429 the page names the wait, and the test clicks again after the
-    X-Retry-After of the server, at most three times."""
-    for _ in range(4):
-        with page.expect_response(lambda response: urlparse(response.url).path.endswith("/api/auth/sign-in/social")) as answer:
-            page.get_by_role("button", name=f"Sign in with {provider}").click()
-        if answer.value.status != 429:
-            return
-        page.get_by_role("alert").filter(has_text="Too many sign-ins from this address").wait_for(timeout=30000)
-        page.wait_for_timeout(1000 * (int(answer.value.headers.get("x-retry-after", "10")) + 1))
-    raise AssertionError("Better Auth refused the sign-in four times with 429")
+    """Click the provider button; on the rate limit of Better Auth the page
+    names the wait, and the test clicks again after it."""
+    click_past_rate_limit(
+        page, page.get_by_role("button", name=f"Sign in with {provider}"), "/api/auth/sign-in/social",
+        lambda: page.get_by_role("alert").filter(has_text="Too many sign-ins from this address").wait_for(timeout=30000))
 
 
 def sign_in_through_dex(page, email, provider="Authentik"):
@@ -77,9 +71,7 @@ def test_existing_account_is_linked_after_its_password_once_and_keeps_its_role(a
     assert page.get_by_role("button", name="Sign in with Authentik").count() == 0
     assert session_email(page) is None
     # the password signs in, and the page links the account at dex
-    page.fill("#email", EMAIL)
-    page.fill("#password", PASSWORD)
-    page.get_by_role("button", name="Sign In", exact=True).click()
+    assert sign_in_with_password(page).ok
     dex_sign_in(page, EMAIL)
     page.wait_for_url(in_paperclip, timeout=30000)
     admin = session_user_id(page)
@@ -106,7 +98,7 @@ def test_link_to_an_account_of_another_email_links_nothing_and_keeps_the_passwor
     page.fill("#name", "E2E Second")
     page.fill("#email", SECOND_EMAIL)
     page.fill("#password", PASSWORD)
-    page.get_by_role("button", name="Create Account").click()
+    assert click_past_rate_limit(page, page.get_by_role("button", name="Create Account"), "/api/auth/sign-up/email").ok
     page.wait_for_url(in_paperclip, timeout=30000)
     context.close()
 
@@ -116,9 +108,7 @@ def test_link_to_an_account_of_another_email_links_nothing_and_keeps_the_passwor
     page.wait_for_url(lambda url: "error=account_not_linked" in url, timeout=30000)
     page.get_by_role("alert").filter(has_text="exists already").wait_for(timeout=30000)
     # the password of another account: Paperclip signs it in and dex names the second email
-    page.fill("#email", EMAIL)
-    page.fill("#password", PASSWORD)
-    page.get_by_role("button", name="Sign In", exact=True).click()
+    assert sign_in_with_password(page).ok
     dex_sign_in(page, SECOND_EMAIL)
     page.wait_for_url(lambda url: urlparse(url).path == PREFIX + "/auth" and "error=email_does_not_match" in url, timeout=30000)
     alert = page.get_by_role("alert").filter(has_text="linked nothing")
@@ -187,7 +177,7 @@ def test_wrong_client_secret_ends_in_a_clear_error_and_no_session(page: Page):
     assert len([url for url in requested if urlparse(url).path == "/api/auth/sign-in/social"]) == 1
     assert urlparse(page.url).netloc == urlparse(SSO_URL).netloc
     # one sign-in reached dex: every authorization request of Paperclip carries a
-    # new state, and the forwards of dex to its login form repeat it or carry none
-    states = {state for url in requested if urlparse(url).netloc == urlparse(DEX_URL).netloc
-              for state in parse_qs(urlparse(url).query).get("state", [])}
-    assert len(states) == 1, requested
+    # new PKCE code_challenge, and the forwards of dex repeat it or carry none
+    challenges = {challenge for url in requested if urlparse(url).netloc == urlparse(DEX_URL).netloc
+                  for challenge in parse_qs(urlparse(url).query).get("code_challenge", [])}
+    assert len(challenges) == 1, requested
