@@ -11,7 +11,9 @@ import {
   basePathHead,
   checkOidc,
   checkPublicUrl,
+  clientAddress,
   fillBasePath,
+  ipAddressOptions,
   oidcAuthConfig,
   oidcHead,
   oidcSettings,
@@ -19,6 +21,7 @@ import {
   prefixLocation,
   routeRequestUrl,
   secretFromFile,
+  trustedNetworks,
 } from "./configuration.mjs";
 
 test("the base path is a path, unset or / is the root", () => {
@@ -219,4 +222,48 @@ test("the placeholder of the build becomes the base path, and nothing at the roo
   assert.equal(fillBasePath(html, { PAPERCLIP_BASE_PATH: "/paperclip" }),
     '<script type="module" src="/paperclip/assets/index.js"></script><link href="/paperclip/favicon.ico">');
   assert.equal(fillBasePath(html, {}), '<script type="module" src="/assets/index.js"></script><link href="/favicon.ico">');
+});
+
+test("the trusted proxy networks: the private networks by default, none when empty, an entry that is no address stops the start", () => {
+  const defaults = trustedNetworks({});
+  for (const address of ["10.0.1.2", "172.16.0.1", "172.31.255.254", "192.168.1.5"]) assert.ok(defaults.check(address, "ipv4"), address);
+  for (const address of ["127.0.0.1", "172.32.0.1", "203.0.113.5"]) assert.ok(!defaults.check(address, "ipv4"), address);
+  assert.ok(!defaults.check("::1", "ipv6"));
+  assert.equal(trustedNetworks({ FORWARDED_TRUSTED_NETWORKS: "" }), null);
+  assert.equal(trustedNetworks({ FORWARDED_TRUSTED_NETWORKS: " , " }), null);
+  const listed = trustedNetworks({ FORWARDED_TRUSTED_NETWORKS: "10.0.0.0/8, 2001:db8::/32 192.0.2.1" });
+  assert.ok(listed.check("10.9.8.7", "ipv4"));
+  assert.ok(listed.check("2001:db8::5", "ipv6"));
+  assert.ok(listed.check("192.0.2.1", "ipv4"));
+  assert.ok(!listed.check("192.0.2.2", "ipv4"));
+  for (const entry of ["proxy", "10.0.0.0/33", "2001:db8::/129", "10.0.0.0/8/1", "10.0.0.0/", "10.0.0.0/x", "10.0.0.0/8;evil"]) {
+    assert.throws(() => trustedNetworks({ FORWARDED_TRUSTED_NETWORKS: `192.0.2.0/24,${entry}` }),
+      new RegExp(`^Error: invalid FORWARDED_TRUSTED_NETWORKS entry '${entry.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}': it must be an IPv4 or IPv6 address with an optional prefix length$`));
+  }
+});
+
+test("the client address: from a trusted proxy the last untrusted address of X-Forwarded-For, from any other address that address", () => {
+  const networks = trustedNetworks({});
+  // a trusted proxy names the client
+  assert.equal(clientAddress("10.0.0.5", "203.0.113.5", networks), "203.0.113.5");
+  assert.equal(clientAddress("::ffff:10.0.0.5", "203.0.113.5", networks), "203.0.113.5");
+  // a chain of proxies: the last address in no trusted network, a forged first one stays out
+  assert.equal(clientAddress("10.0.0.5", "198.51.100.7, 203.0.113.5, 172.18.0.3", networks), "203.0.113.5");
+  assert.equal(clientAddress("10.0.0.5", ["198.51.100.7", "203.0.113.5"], networks), "203.0.113.5");
+  // every address trusted: the first one, such as a user in the private network
+  assert.equal(clientAddress("10.0.0.5", "192.168.1.20, 172.18.0.3", networks), "192.168.1.20");
+  // no header: the proxy itself
+  assert.equal(clientAddress("10.0.0.5", undefined, networks), "10.0.0.5");
+  // an entry that is no address ends the search at the hop after it
+  assert.equal(clientAddress("10.0.0.5", "203.0.113.5, unknown, 172.18.0.3", networks), "172.18.0.3");
+  // any other address keeps its own, whatever its header says: the container itself included
+  assert.equal(clientAddress("203.0.113.9", "198.51.100.7", networks), "203.0.113.9");
+  assert.equal(clientAddress("127.0.0.1", "198.51.100.7", networks), "127.0.0.1");
+  assert.equal(clientAddress("::1", "198.51.100.7", networks), "::1");
+  // no trusted network: the header never counts
+  assert.equal(clientAddress("10.0.0.5", "203.0.113.5", null), "10.0.0.5");
+});
+
+test("Better Auth reads the client address from the header serve.mjs writes, and from no other", () => {
+  assert.deepEqual(ipAddressOptions(), { ipAddressHeaders: ["x-paperclip-client-address"] });
 });

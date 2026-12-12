@@ -12,7 +12,8 @@
 // Upstream signs in with email and password only. With OIDC_ISSUER_URL the
 // patches add the generic OAuth plugin of Better Auth to its options and a
 // provider button to the sign-in page (app/configuration.mjs, oidcAuthConfig
-// and oidcHead).
+// and oidcHead). The rate limit of Better Auth reads the client address that
+// app/serve.mjs writes (ipAddressOptions).
 //
 // Every patch names the exact text it replaces and how often upstream carries
 // it; when upstream changes that text, the build stops and names file and text.
@@ -51,8 +52,8 @@ export function applyUiBranding(html, env = process.env) {
 `;
 
 const BETTER_AUTH_APPEND = `
-${MARK} Better Auth routes at /api/auth below the base path, and signs in through OpenID Connect with OIDC_ISSUER_URL
-import { authBaseUrl, oidcAuthConfig as paperclipOidcAuthConfig } from "${CONFIGURATION}";
+${MARK} Better Auth routes at /api/auth below the base path, signs in through OpenID Connect with OIDC_ISSUER_URL, and counts each client by its address
+import { authBaseUrl, ipAddressOptions as paperclipIpAddressOptions, oidcAuthConfig as paperclipOidcAuthConfig } from "${CONFIGURATION}";
 import { genericOAuth as paperclipGenericOAuth } from "better-auth/plugins/generic-oauth";
 `;
 
@@ -252,6 +253,8 @@ export const PATCHES = [
     file: "server/dist/auth/better-auth.js",
     replacements: [
       ["baseURL: baseUrl,", "baseURL: authBaseUrl(baseUrl),", [1]],
+      // both instances of upstream, the loopback one included, take these options
+      ["cookiePrefix: deriveAuthCookiePrefix(),", "cookiePrefix: deriveAuthCookiePrefix(),\n        ipAddress: paperclipIpAddressOptions(),", [1]],
       ["const defaultAuth = betterAuth(authConfig);", "paperclipOidcAuthConfig(authConfig, paperclipGenericOAuth);\n    const defaultAuth = betterAuth(authConfig);", [1]],
     ],
     append: BETTER_AUTH_APPEND,

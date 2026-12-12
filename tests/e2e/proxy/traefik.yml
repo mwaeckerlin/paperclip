@@ -2,6 +2,13 @@
 entryPoints:
   web:
     address: ":8080"
+    # the test runner stands for a proxy in front of Traefik: Traefik keeps its
+    # X-Forwarded-For and adds the address of the runner (tests/e2e/browser/test_forwarded.py)
+    forwardedHeaders:
+      trustedIPs:
+        - 10.0.0.0/8
+        - 172.16.0.0/12
+        - 192.168.0.0/16
 providers:
   file:
     filename: /etc/traefik/dynamic.yml

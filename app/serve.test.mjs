@@ -23,9 +23,9 @@ const server = http.createServer((request, response) => {
   if (request.url === "/redirect-after-header") { response.setHeader("Content-Type", "text/plain"); response.writeHead(302, { Location: "/login" }); response.end(); return; }
   if (request.url === "/redirect-away") { response.writeHead(302, "Found", ["Location", "https://github.com/login"]); response.end(); return; }
   response.setHeader("Content-Type", "application/json");
-  response.end(JSON.stringify({ url: request.url, secret: process.env.BETTER_AUTH_SECRET ?? null, file: process.env.BETTER_AUTH_SECRET_FILE ?? null }));
+  response.end(JSON.stringify({ url: request.url, secret: process.env.BETTER_AUTH_SECRET ?? null, file: process.env.BETTER_AUTH_SECRET_FILE ?? null, client: request.headers["x-paperclip-client-address"] ?? null }));
 });
-server.on("upgrade", (request, socket) => socket.end("HTTP/1.1 403 Forbidden\\r\\nX-Path: " + request.url + "\\r\\nContent-Length: 0\\r\\n\\r\\n"));
+server.on("upgrade", (request, socket) => socket.end("HTTP/1.1 403 Forbidden\\r\\nX-Path: " + request.url + "\\r\\nX-Client: " + request.headers["x-paperclip-client-address"] + "\\r\\nContent-Length: 0\\r\\n\\r\\n"));
 server.listen(0, "127.0.0.1", () => console.log("port " + server.address().port));
 `;
 
@@ -71,10 +71,10 @@ function exited(env) {
   });
 }
 
-function upgrade(port, requestPath) {
+function upgrade(port, requestPath, headers = "") {
   return new Promise((resolve, reject) => {
     const socket = net.connect(port, "127.0.0.1", () => {
-      socket.write(`GET ${requestPath} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n` +
+      socket.write(`GET ${requestPath} HTTP/1.1\r\nHost: 127.0.0.1\r\n${headers}Connection: Upgrade\r\nUpgrade: websocket\r\n` +
         "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n");
     });
     let answer = "";
@@ -150,7 +150,33 @@ test("the Better Auth secret comes from its file, and the file variable is gone"
   const server = start({ BETTER_AUTH_SECRET_FILE: file });
   t.after(() => server.child.kill());
   const port = await server.ready;
-  assert.deepEqual(await (await fetch(`http://127.0.0.1:${port}/x`)).json(), { url: "/x", secret: "secret-of-the-unit-test", file: null });
+  assert.deepEqual(await (await fetch(`http://127.0.0.1:${port}/x`)).json(), { url: "/x", secret: "secret-of-the-unit-test", file: null, client: "127.0.0.1" });
+});
+
+test("every request and upgrade carries the client address: X-Forwarded-For counts only from a trusted proxy", async (t) => {
+  const client = async (port, headers) => (await (await fetch(`http://127.0.0.1:${port}/x`, { headers })).json()).client;
+  const forged = { "X-Forwarded-For": "203.0.113.5", "X-Paperclip-Client-Address": "198.51.100.7" };
+
+  // by default the private networks: the container itself is no proxy, and its forged headers count for nothing
+  const defaults = start({});
+  t.after(() => defaults.child.kill());
+  const defaultPort = await defaults.ready;
+  assert.equal(await client(defaultPort, forged), "127.0.0.1");
+  assert.match(await upgrade(defaultPort, "/ws", "X-Forwarded-For: 203.0.113.5\r\n"), /X-Client: 127\.0\.0\.1\r\n/);
+
+  // from a trusted proxy: the last address of the header in no trusted network
+  const trusted = start({ PAPERCLIP_BASE_PATH: "/paperclip", FORWARDED_TRUSTED_NETWORKS: "127.0.0.0/8 10.0.0.0/8" });
+  t.after(() => trusted.child.kill());
+  const trustedPort = await trusted.ready;
+  assert.equal(await client(trustedPort, { "X-Forwarded-For": "198.51.100.7, 203.0.113.5, 10.1.2.3" }), "203.0.113.5");
+  assert.equal(await client(trustedPort, forged), "203.0.113.5");
+  assert.equal(await client(trustedPort, {}), "127.0.0.1");
+  assert.match(await upgrade(trustedPort, "/paperclip/ws", "X-Forwarded-For: 203.0.113.5\r\n"), /X-Client: 203\.0\.113\.5\r\n/);
+
+  // empty: no header counts
+  const none = start({ FORWARDED_TRUSTED_NETWORKS: "" });
+  t.after(() => none.child.kill());
+  assert.equal(await client(await none.ready, forged), "127.0.0.1");
 });
 
 test("with OpenID Connect the start names the issuer and the redirect URI to register at the provider", async (t) => {
@@ -187,6 +213,8 @@ test("a wrong setting stops the start with a message that names it", async () =>
       /OIDC_ISSUER_URL is set and PAPERCLIP_PUBLIC_URL is not/],
     [{ PAPERCLIP_PUBLIC_URL: "https://swarm-01", OIDC_ISSUER_URL: "https://swarm-01/auth/application/o/paperclip/", OIDC_CLIENT_ID: "paperclip", OIDC_CLIENT_SECRET_FILE: "/nonexistent/oidc_client_secret" },
       /paperclip: configuration error: OIDC_CLIENT_SECRET_FILE names \/nonexistent\/oidc_client_secret, which cannot be read: ENOENT/],
+    [{ FORWARDED_TRUSTED_NETWORKS: "10.0.0.0/8, proxy" },
+      /paperclip: configuration error: invalid FORWARDED_TRUSTED_NETWORKS entry 'proxy': it must be an IPv4 or IPv6 address with an optional prefix length/],
   ]) {
     const { code, output } = await exited(env);
     assert.equal(code, 1, output);

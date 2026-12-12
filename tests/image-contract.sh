@@ -4,8 +4,8 @@
 #   - the patches of bin/patch-upstream.mjs hold in the image (verify);
 #   - the start is wired: tini, upstream's entrypoint, app/serve.mjs ahead of
 #     Paperclip, and the health check;
-#   - a wrong setting, of the base path or of OpenID Connect, stops the start
-#     with a message that names it.
+#   - a wrong setting, of the base path, of OpenID Connect or of the trusted
+#     proxy networks, stops the start with a message that names it.
 #
 # `--pull=never` keeps docker from pulling a published image when the local
 # build is missing; that would test the wrong artefact.
@@ -99,6 +99,8 @@ _refuses refuses_secret_set_twice 'BETTER_AUTH_SECRET and BETTER_AUTH_SECRET_FIL
     BETTER_AUTH_SECRET=one BETTER_AUTH_SECRET_FILE=/etc/hostname
 _refuses refuses_openid_connect_without_public_url 'OIDC_ISSUER_URL is set and PAPERCLIP_PUBLIC_URL is not' \
     OIDC_ISSUER_URL=https://swarm-01/auth/application/o/paperclip/ OIDC_CLIENT_ID=paperclip OIDC_CLIENT_SECRET_FILE=/etc/hostname
+_refuses refuses_invalid_forwarded_trusted_networks "invalid FORWARDED_TRUSTED_NETWORKS entry 'proxy'" \
+    "FORWARDED_TRUSTED_NETWORKS=10.0.0.0/8, proxy"
 
 echo ""
 echo "==> Image contract results: ${PASS} passed, ${FAIL} failed"

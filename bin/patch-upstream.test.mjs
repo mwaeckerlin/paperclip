@@ -54,7 +54,14 @@ test("the page of the server gets the base path ahead of its URLs and the placeh
 test("Better Auth gets its base URL through authBaseUrl", () => {
   const patched = patchText("server/dist/auth/better-auth.js", fixture("better-auth.js"), patchOf("server/dist/auth/better-auth.js"));
   assert.match(patched, /baseURL: authBaseUrl\(baseUrl\),/);
-  assert.match(patched, /import \{ authBaseUrl, oidcAuthConfig as paperclipOidcAuthConfig \} from "\/opt\/paperclip-base-path\/configuration\.mjs";/);
+  assert.match(patched, /import \{ authBaseUrl, ipAddressOptions as paperclipIpAddressOptions, oidcAuthConfig as paperclipOidcAuthConfig \} from "\/opt\/paperclip-base-path\/configuration\.mjs";/);
+});
+
+test("both Better Auth instances count each client by the address serve.mjs writes", () => {
+  const patched = patchText("server/dist/auth/better-auth.js", fixture("better-auth.js"), patchOf("server/dist/auth/better-auth.js"));
+  // the advanced options of upstream, which the default and the loopback instance both build
+  assert.match(patched, /export function buildBetterAuthAdvancedOptions\(input\) \{\n {4}return \{\n {8}cookiePrefix: deriveAuthCookiePrefix\(\),\n {8}ipAddress: paperclipIpAddressOptions\(\),\n/);
+  assert.equal(patched.split("advanced: buildBetterAuthAdvancedOptions(").length - 1, 2);
 });
 
 test("Better Auth gets the OpenID Connect provider before upstream creates its instance", () => {
@@ -101,6 +108,8 @@ test("code upstream changed stops the build and names file and text", () => {
     /ui\/src\/pages\/Auth\.tsx carries "if \(healthQuery\.isLoading \|\| isSessionLoading \|\| session\) \{" 0 times instead of 1/);
   assert.throws(() => patchText("server/dist/auth/better-auth.js", fixture("better-auth.js").replace("const defaultAuth = betterAuth(authConfig);", "const defaultAuth = createAuth(authConfig);"), patchOf("server/dist/auth/better-auth.js")),
     /carries "const defaultAuth = betterAuth\(authConfig\);" 0 times instead of 1/);
+  assert.throws(() => patchText("server/dist/auth/better-auth.js", fixture("better-auth.js").replace("cookiePrefix: deriveAuthCookiePrefix(),", "cookiePrefix: authCookiePrefix(),"), patchOf("server/dist/auth/better-auth.js")),
+    /carries "cookiePrefix: deriveAuthCookiePrefix\(\)," 0 times instead of 1/);
 });
 
 test("the manifest addresses its icons and its start page relative to itself", () => {

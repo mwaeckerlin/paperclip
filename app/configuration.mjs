@@ -1,5 +1,6 @@
 // Settings of the image, the helpers that serve Paperclip below a base path,
-// and the sign-in through OpenID Connect.
+// the sign-in through OpenID Connect, and the client address the rate limit of
+// Better Auth counts.
 //
 // serve.mjs, which node loads before Paperclip (--import), checks the settings
 // once and installs the request handling; the upstream modules the build
@@ -7,6 +8,7 @@
 // Better Auth. Without PAPERCLIP_BASE_PATH and OIDC_ISSUER_URL every helper
 // returns what upstream has, so Paperclip serves at the root as before.
 import { readFileSync } from "node:fs";
+import net from "node:net";
 
 // The placeholder the UI build writes in front of every URL of index.html;
 // the server replaces it with the base path when it sends the page.
@@ -184,6 +186,74 @@ export function oidcAuthConfig(authConfig, genericOAuth, env = process.env) {
   };
   authConfig.onAPIError = { ...authConfig.onAPIError, errorURL: "/auth" };
   return authConfig;
+}
+
+// The client address of a request, which the rate limit of Better Auth counts.
+// Better Auth sees only the headers of a request, never the address of its
+// connection, so serve.mjs writes the client address into this header of every
+// request, over any value the request brings, and Better Auth reads it alone.
+export const CLIENT_ADDRESS_HEADER = "x-paperclip-client-address";
+
+// The private networks, where the proxies of a swarm run. 127.0.0.1 and ::1 are
+// not among them, so a process inside the container cannot name another client.
+export const DEFAULT_FORWARDED_TRUSTED_NETWORKS = "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16";
+
+// FORWARDED_TRUSTED_NETWORKS: the addresses and networks of the proxies whose
+// X-Forwarded-For counts, IPv4 or IPv6 with an optional prefix length,
+// separated by commas or spaces; unset gives the private networks, empty none.
+// Returns a BlockList, or null without an entry.
+export function trustedNetworks(env = process.env) {
+  const value = env.FORWARDED_TRUSTED_NETWORKS ?? DEFAULT_FORWARDED_TRUSTED_NETWORKS;
+  const entries = value.split(/[\s,]+/).filter(Boolean);
+  const list = new net.BlockList();
+  for (const entry of entries) {
+    const [address, prefix, ...rest] = entry.split("/");
+    const type = net.isIPv4(address) ? "ipv4" : net.isIPv6(address) ? "ipv6" : null;
+    const bits = type === "ipv4" ? 32 : 128;
+    const valid = type && rest.length === 0 && (prefix === undefined || (/^\d{1,3}$/.test(prefix) && Number(prefix) <= bits));
+    if (!valid) {
+      throw new ConfigurationError(
+        `invalid FORWARDED_TRUSTED_NETWORKS entry '${entry}': it must be an IPv4 or IPv6 address with an optional prefix length`,
+      );
+    }
+    list.addSubnet(address, prefix === undefined ? bits : Number(prefix), type);
+  }
+  return entries.length ? list : null;
+}
+
+// An IPv4 address that node writes as IPv6 (::ffff:10.0.0.5) is the IPv4 address.
+function plainAddress(value) {
+  const address = String(value ?? "").trim();
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address);
+  return mapped && net.isIPv4(mapped[1]) ? mapped[1] : address;
+}
+
+function inNetworks(networks, address) {
+  const type = net.isIPv4(address) ? "ipv4" : net.isIPv6(address) ? "ipv6" : null;
+  return Boolean(type) && networks.check(address, type);
+}
+
+// The client of a request from the address peer with the X-Forwarded-For
+// header forwardedFor. From a trusted proxy: the last address of the header
+// that lies in no trusted network, or the first when all of them do; the
+// search stops at an entry that is no address and takes the hop after it. From
+// any other address: that address, whatever the header says.
+export function clientAddress(peer, forwardedFor, networks) {
+  let client = plainAddress(peer);
+  if (!networks || !inNetworks(networks, client)) return client;
+  const chain = [forwardedFor ?? ""].flat().join(",").split(",").map(plainAddress).filter(Boolean);
+  for (let index = chain.length - 1; index >= 0; index--) {
+    if (!net.isIP(chain[index])) return client;
+    client = chain[index];
+    if (!inNetworks(networks, client)) return client;
+  }
+  return client;
+}
+
+// The client address options of Better Auth: its rate limit reads the header
+// serve.mjs writes, and nothing the client sends.
+export function ipAddressOptions() {
+  return { ipAddressHeaders: [CLIENT_ADDRESS_HEADER] };
 }
 
 function escapeAttribute(value) {

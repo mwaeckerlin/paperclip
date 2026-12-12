@@ -38,7 +38,9 @@ services:
     networks:
       - e2e
 
-  # the same image without a base path, at the root as upstream serves it
+  # the same image without a base path, at the root as upstream serves it; the
+  # proxy network of FORWARDED_TRUSTED_NETWORKS lies outside the stack, so the
+  # X-Forwarded-For of the test runner counts for nothing
   paperclip-root:
     labels: *labels
     image: ${E2E_APP_IMAGE:?run the stack through tests/run-e2e.sh}
@@ -46,6 +48,7 @@ services:
     environment:
       PAPERCLIP_PUBLIC_URL: http://paperclip-root:3100
       BETTER_AUTH_SECRET_FILE: /run/secrets/better_auth_secret
+      FORWARDED_TRUSTED_NETWORKS: 192.0.2.0/24
     secrets:
       - better_auth_secret
     pids_limit: 2048

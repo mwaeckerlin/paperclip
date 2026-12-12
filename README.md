@@ -72,6 +72,7 @@ Without `PAPERCLIP_BASE_PATH`, Paperclip serves at the root as upstream does. [d
 | `OIDC_SCOPES` | `openid profile email` | Scopes Paperclip requests, separated by spaces or commas |
 | `OIDC_PROVIDER_NAME` | `Authentik` | Name on the button «Sign in with …» and in the error messages |
 | `OIDC_AUTO_REDIRECT` | `false` | `true` opens the provider at once when the sign-in page opens |
+| `FORWARDED_TRUSTED_NETWORKS` | `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` | Addresses and networks of the proxies in front, IPv4 or IPv6 with an optional prefix length, separated by commas or spaces; a request from one of them gets its client address from `X-Forwarded-For`, described [below](#client-address); empty trusts no header |
 
 Every other setting of Paperclip is an environment variable of upstream ([environment variables]). The upstream image presets `PAPERCLIP_DEPLOYMENT_MODE=authenticated`, `PAPERCLIP_DEPLOYMENT_EXPOSURE=private` and `PAPERCLIP_HOME=/paperclip`. Paperclip accepts requests for the host name of `PAPERCLIP_PUBLIC_URL` and for `localhost`; further host names go into `PAPERCLIP_ALLOWED_HOSTNAMES`, comma-separated.
 
@@ -107,6 +108,12 @@ With `OIDC_AUTO_REDIRECT=true` the sign-in page opens the provider without showi
 
 `OIDC_ISSUER_URL` accepts `http` for a closed test network, and the start then logs a warning: discovery and the signing keys of the provider travel without TLS, so anybody on the path could hand Paperclip keys of his own. Use `https` everywhere else.
 
+### Client address
+
+Better Auth allows three sign-ins and three sign-ups per client address within 10 seconds, and answers more with HTTP 429. Behind a proxy, every request comes from the address of the proxy. `FORWARDED_TRUSTED_NETWORKS` names the proxies whose `X-Forwarded-For` header Paperclip believes. A request from one of them gets the last address of its `X-Forwarded-For` header that lies in no listed network, or the first address when all of them lie in listed networks. An entry that is no address, such as one with a port, ends the search, and the request counts for the address after that entry. A request from any other address keeps its own, whatever its header says.
+
+The default lists the private networks, where Traefik and the other proxies of a swarm run, so each user gets the rate limit of his own address without a setting. `127.0.0.1` and `::1` are not in the default, so a process inside the container, such as an agent, cannot name another address. A client inside a listed network can set any address in the header; list only the networks of your proxies where the users sit in a private network as well. An empty value trusts no header, and every request then counts for the address it comes from. An entry that is no address stops the start with `invalid FORWARDED_TRUSTED_NETWORKS entry '<entry>'`.
+
 ### Startup checks
 
 The start stops with a message that names the variable when:
@@ -116,7 +123,8 @@ The start stops with a message that names the variable when:
 - `BETTER_AUTH_SECRET_FILE` names a file that is missing or empty, or `BETTER_AUTH_SECRET` is set as well;
 - `OIDC_ISSUER_URL` is set and `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET_FILE` or `PAPERCLIP_PUBLIC_URL` is not, or the file of `OIDC_CLIENT_SECRET_FILE` is missing or empty;
 - `OIDC_ISSUER_URL` or `PAPERCLIP_PUBLIC_URL` is no http or https address while `OIDC_ISSUER_URL` is set;
-- `OIDC_AUTO_REDIRECT` is neither `true` nor `false`.
+- `OIDC_AUTO_REDIRECT` is neither `true` nor `false`;
+- an entry of `FORWARDED_TRUSTED_NETWORKS` is no IPv4 or IPv6 address with an optional prefix length, such as a host name or `10.0.0.0/33`.
 
 ### Volume
 
@@ -151,7 +159,7 @@ The image contract does not build the image; it checks the image of the last `np
 2. **Pipeline contract** (`tests/pipeline-contract.sh`): no npm script of the tests builds an image.
 3. **Unit tests** (`npm run test:unit`, the Node.js test runner): the settings and helpers of `app/configuration.mjs`, the request handling of `app/serve.mjs` on a real HTTP server of node, and the patches of `bin/patch-upstream.mjs` on the files of the upstream release, the sign-in page and Better Auth included.
 4. **Image contract** (`tests/image-contract.sh`): the user, the start, the health check, the volume, the patches checked in the built image, and the start stopping on every wrong setting.
-5. **End to end** (`tests/run-e2e.sh`): the image below `/paperclip` behind Traefik with ``PathPrefix(`/paperclip`)`` and without StripPrefix, and the image at the root, on a network without internet access, with [dex] as OpenID Connect provider (`tests/e2e/dex`, its configuration copied into its image); Chromium signs up, claims the instance, signs in, and every request of the page stays below `/paperclip`; it signs in through dex, links the first admin after its password, opens dex at once from a third container with `OIDC_AUTO_REDIRECT=true` whose client secret dex does not know, and the account signs in again from a new container on the same volume.
+5. **End to end** (`tests/run-e2e.sh`): the image below `/paperclip` behind Traefik with ``PathPrefix(`/paperclip`)`` and without StripPrefix, and the image at the root, on a network without internet access, with [dex] as OpenID Connect provider (`tests/e2e/dex`, its configuration copied into its image); Chromium signs up, claims the instance, signs in, and every request of the page stays below `/paperclip`; it signs in through dex, links the first admin after its password, opens dex at once from a third container with `OIDC_AUTO_REDIRECT=true` whose client secret dex does not know, and the account signs in again from a new container on the same volume; password sign-ins through Traefik and from an untrusted address show that the rate limit counts each client by the address of `FORWARDED_TRUSTED_NETWORKS`.
 
 GitHub Actions builds the image and publishes it on Docker Hub on every push to the default branch and when the upstream image changed ([.github/workflows/docker.yml](.github/workflows/docker.yml), the reusable workflow of [mwaeckerlin/scratch]), natively for `linux/amd64` and `linux/arm64`, with the tags `latest`, `<version>`, `<YYYYMMDD>` and `<version>-<YYYYMMDD>`.
 
@@ -169,6 +177,7 @@ The build patches the release in the upstream image and builds its interface aga
 - **Requests of the bundle** (`app/paperclip-base-path.js`): the bundle requests `/api/…`, `/sw.js` and `/brands/…` root-absolute in many places. The script, loaded before the bundle, puts the base path in front of every root-absolute URL of the own origin in `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, workers, the service worker, `window.open`, `sendBeacon`, the history, the `src`, `href` and `action` of elements, and, with the Navigation API, a document navigation.
 - **Server** (`app/serve.mjs`, loaded with `node --import` ahead of Paperclip): Paperclip runs one HTTP server for the page, the API, the events and the websockets. The module takes the base path off every request and websocket upgrade below it before Paperclip's routes see it, puts it in front of every root-absolute `Location` of the answer, and answers the bare path with a redirect to its slash form. Requests outside the base path reach Paperclip unchanged, for the health check and for the agents in the container that address it at the root.
 - **Sign-in** (`server/dist/auth/better-auth.js`): Better Auth takes a path in its base URL as the path of its own routes. Below a base path it gets the origin of `PAPERCLIP_PUBLIC_URL`, and its routes stay `/api/auth/…` below the base path, where Paperclip mounts them.
+- **Client address** (`app/serve.mjs`, `server/dist/auth/better-auth.js`): Better Auth sees the headers of a request and never the address of its connection; without a setting it believes a single `X-Forwarded-For` address from anybody, and with two or more it finds no address and counts every client in one rate limit. `app/serve.mjs` writes the client address from the connection and `FORWARDED_TRUSTED_NETWORKS` into the header `X-Paperclip-Client-Address` of every request, over any value the request brings, and the patch sets that header as the only address header of Better Auth.
 
 ### OpenID Connect
 

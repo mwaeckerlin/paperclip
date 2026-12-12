@@ -1,30 +1,37 @@
 // Loaded by node before Paperclip (node --import): reads the Better Auth
 // secret from its Docker secret file, checks the settings, names the redirect
-// URI of the sign-in through OpenID Connect, and serves every
-// request below PAPERCLIP_BASE_PATH with the path Paperclip's routes expect.
+// URI of the sign-in through OpenID Connect, writes the client address of
+// every request for the rate limit of Better Auth, and serves every request
+// below PAPERCLIP_BASE_PATH with the path Paperclip's routes expect.
 //
 // Paperclip runs one HTTP server for its pages, its API, its server-sent
 // events and its websockets. Every request reaches that server through its
-// "request" or "upgrade" event, so this is where the base path is taken off
-// the request and put in front of a root-absolute redirect.
+// "request" or "upgrade" event, so this is where the client address is
+// written, the base path is taken off the request and put in front of a
+// root-absolute redirect.
 import http from "node:http";
 import {
+  CLIENT_ADDRESS_HEADER,
   ConfigurationError,
   checkOidc,
   checkPublicUrl,
+  clientAddress,
   parseBasePath,
   prefixLocation,
   routeRequestUrl,
   secretFromFile,
+  trustedNetworks,
 } from "./configuration.mjs";
 
 let basePath;
 let oidc;
+let networks;
 try {
   secretFromFile(process.env, "BETTER_AUTH_SECRET");
   basePath = parseBasePath(process.env.PAPERCLIP_BASE_PATH);
   checkPublicUrl(basePath, process.env.PAPERCLIP_PUBLIC_URL);
   oidc = checkOidc(process.env);
+  networks = trustedNetworks(process.env);
 } catch (error) {
   if (!(error instanceof ConfigurationError)) throw error;
   console.error(`paperclip: configuration error: ${error.message}`);
@@ -79,9 +86,13 @@ function prefixRedirects(response) {
   };
 }
 
-if (basePath) {
-  const emit = http.Server.prototype.emit;
-  http.Server.prototype.emit = function (event, ...args) {
+const emit = http.Server.prototype.emit;
+http.Server.prototype.emit = function (event, ...args) {
+  if (event === "request" || event === "checkContinue" || event === "checkExpectation" || event === "upgrade") {
+    const [request] = args;
+    request.headers[CLIENT_ADDRESS_HEADER] = clientAddress(request.socket?.remoteAddress, request.headers["x-forwarded-for"], networks);
+  }
+  if (basePath) {
     if (event === "request" || event === "checkContinue" || event === "checkExpectation") {
       const [request, response] = args;
       const route = routeRequestUrl(request.url, basePath);
@@ -103,7 +114,7 @@ if (basePath) {
       }
       if (route.kind === "inside") request.url = route.url;
     }
-    return emit.call(this, event, ...args);
-  };
-  console.log(`paperclip: serving below ${basePath}/`);
-}
+  }
+  return emit.call(this, event, ...args);
+};
+if (basePath) console.log(`paperclip: serving below ${basePath}/`);

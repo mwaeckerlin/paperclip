@@ -1,5 +1,8 @@
 # Changelog
 
+- 2026-12-12 **1.0.16**
+    - The rate limit of Better Auth counts each client by its own address behind Traefik or another proxy, so three sign-ins within 10 seconds of one user no longer lock out every user: `FORWARDED_TRUSTED_NETWORKS` names the proxies whose `X-Forwarded-For` counts, by default the private networks `10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`; any other address counts for itself whatever its header says, an empty value trusts no header, and an entry that is no address stops the start
+
 - 2026-12-12 **1.0.15**
     - The end-to-end test of a wrong client secret counts the sign-ins that reach the provider by their PKCE code challenge, because the login form of dex carries a state of its own; the password sign-ins and the sign-up of the end-to-end tests click again after the wait that the rate limit of Better Auth names; 1.0.14 was not published because of it
 

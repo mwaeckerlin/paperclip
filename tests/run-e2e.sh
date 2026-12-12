@@ -97,8 +97,9 @@ for service in paperclip paperclip-root paperclip-sso; do
 done
 
 # test_restart.py belongs after the restart below; test_oidc.py links the
-# account of the first admin, which test_restart.py then signs in with its password
-"${COMPOSE[@]}" run --rm browser pytest -v --tb=short -W error -p no:cacheprovider test_base_path.py test_root.py test_oidc.py || FAIL=1
+# account of the first admin, which test_restart.py then signs in with its password;
+# test_forwarded.py runs last, as it uses up the sign-ins of the test runner at paperclip-root
+"${COMPOSE[@]}" run --rm browser pytest -v --tb=short -W error -p no:cacheprovider test_base_path.py test_root.py test_oidc.py test_forwarded.py || FAIL=1
 
 # a new container on the same volume /paperclip knows the account of the first admin
 "${COMPOSE[@]}" up -d --force-recreate paperclip || exit 1
