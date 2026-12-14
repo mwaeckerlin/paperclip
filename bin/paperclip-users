@@ -1,0 +1,5 @@
+#!/bin/sh
+# paperclip-users list | link <email> <username> [--days <n>] | unlink <email>: the users of Paperclip and
+# their link to the provider of the sign-in through OpenID Connect
+# (app/users.mjs), run inside the container: docker exec <container> paperclip-users list
+exec node /opt/paperclip-base-path/users.mjs "$@"

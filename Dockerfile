@@ -2,7 +2,7 @@
 #
 # The upstream image carries the whole source tree with its installed
 # dependencies, the built interface and the compiled server. This build patches
-# the interface source and two compiled server modules (bin/patch-upstream.mjs),
+# the interface source and six compiled server modules (bin/patch-upstream.mjs),
 # builds the interface again, and starts the server with app/serve.mjs, which
 # serves every request below PAPERCLIP_BASE_PATH. The upstream image is not
 # headless and cannot be: the agents Paperclip runs start the shells and the
@@ -15,7 +15,8 @@ RUN node /opt/paperclip-base-path/patch-upstream.mjs patch /app
 WORKDIR /app/ui
 RUN ./node_modules/.bin/vite build
 WORKDIR /app
-COPY app/configuration.mjs app/serve.mjs app/health.mjs /opt/paperclip-base-path/
+COPY app/configuration.mjs app/serve.mjs app/health.mjs app/users.mjs /opt/paperclip-base-path/
+COPY --chmod=0755 bin/paperclip-users /usr/local/bin/paperclip-users
 COPY app/paperclip-base-path.js /app/ui/dist/paperclip-base-path.js
 RUN node /opt/paperclip-base-path/patch-upstream.mjs verify /app
 ENV CONTAINERNAME="paperclip" \

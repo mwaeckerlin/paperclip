@@ -1,8 +1,9 @@
 // Loaded by node before Paperclip (node --import): reads the Better Auth
 // secret from its Docker secret file, checks the settings, names the redirect
 // URI of the sign-in through OpenID Connect, writes the client address of
-// every request for the rate limit of Better Auth, and serves every request
-// below PAPERCLIP_BASE_PATH with the path Paperclip's routes expect.
+// every request for the rate limit of Better Auth, serves every request below
+// PAPERCLIP_BASE_PATH with the path Paperclip's routes expect, and refuses the
+// claim of the first admin while OIDC_ADMIN_GROUP names the instance admins.
 //
 // Paperclip runs one HTTP server for its pages, its API, its server-sent
 // events and its websockets. Every request reaches that server through its
@@ -15,7 +16,9 @@ import {
   ConfigurationError,
   checkOidc,
   checkPublicUrl,
+  claimRefusal,
   clientAddress,
+  isClaimRequest,
   parseBasePath,
   prefixLocation,
   routeRequestUrl,
@@ -37,10 +40,13 @@ try {
   console.error(`paperclip: configuration error: ${error.message}`);
   process.exit(1);
 }
+const claimRefused = claimRefusal(oidc);
 if (oidc) console.log(`paperclip: sign-in through OpenID Connect at ${oidc.issuer}, redirect URI ${oidc.redirectUri}`);
 if (oidc && new URL(oidc.issuer).protocol === "http:") {
   console.log("paperclip: warning: OIDC_ISSUER_URL is http; the discovery document and the signing keys of the provider travel without TLS, so use https outside a closed test network");
 }
+if (oidc?.adminGroups.length) console.log(`paperclip: instance admins are the members of ${oidc.adminGroups.join(", ")}`);
+if (oidc?.memberGroups.length) console.log(`paperclip: the members of ${oidc.memberGroups.join(", ")} join the company ${oidc.memberCompany}`);
 
 function prefixHeaders(headers) {
   if (Array.isArray(headers)) {
@@ -113,6 +119,15 @@ http.Server.prototype.emit = function (event, ...args) {
         return true;
       }
       if (route.kind === "inside") request.url = route.url;
+    }
+  }
+  if (claimRefused && (event === "request" || event === "checkContinue" || event === "checkExpectation")) {
+    const [request, response] = args;
+    if (isClaimRequest(request.method, request.url)) {
+      const body = JSON.stringify({ error: claimRefused });
+      response.writeHead(403, { "Content-Type": "application/json; charset=utf-8", "Content-Length": Buffer.byteLength(body) });
+      response.end(body);
+      return true;
     }
   }
   return emit.call(this, event, ...args);

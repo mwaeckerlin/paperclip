@@ -1,9 +1,11 @@
 // Tests of app/serve.mjs on a real HTTP server of node, loaded the way the
 // image loads it (node --import): requests and websocket upgrades below the
-// base path, the bare base path, redirects, the root, and the start checks.
+// base path, the bare base path, redirects, the root, the claim of the first
+// admin, and the start checks.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -204,6 +206,55 @@ test("with OpenID Connect the start names the issuer and the redirect URI to reg
   assert.match(insecure.output(), /paperclip: warning: OIDC_ISSUER_URL is http; the discovery document and the signing keys of the provider travel without TLS/);
 });
 
+test("while a group names the instance admins, the claim of the first admin is refused and the start names the groups", async (t) => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "paperclip-serve-"));
+  t.after(() => fs.rmSync(directory, { recursive: true }));
+  const file = path.join(directory, "oidc_client_secret");
+  fs.writeFileSync(file, "client-secret-of-the-unit-test\n");
+  const oidc = {
+    PAPERCLIP_BASE_PATH: "/paperclip",
+    PAPERCLIP_PUBLIC_URL: "https://swarm-01/paperclip",
+    OIDC_ISSUER_URL: "https://swarm-01/auth/application/o/paperclip/",
+    OIDC_CLIENT_ID: "paperclip",
+    OIDC_CLIENT_SECRET_FILE: file,
+  };
+  const server = start({ ...oidc, OIDC_ADMIN_GROUP: "Platform Admins, Operations", OIDC_MEMBER_GROUP: "Engineering", OIDC_MEMBER_COMPANY: "E2E Company" });
+  t.after(() => server.child.kill());
+  const port = await server.ready;
+  assert.match(server.output(), /paperclip: instance admins are the members of Platform Admins, Operations\n/);
+  assert.match(server.output(), /paperclip: the members of Engineering join the company E2E Company\n/);
+  for (const request of ["/paperclip/api/bootstrap/claim", "/paperclip/API/Bootstrap/Claim/", "/api/bootstrap/claim?x=1"]) {
+    const response = await fetch(`http://127.0.0.1:${port}${request}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    assert.equal(response.status, 403, request);
+    assert.deepEqual(await response.json(), {
+      // any caller reaches the claim: the answer names no group
+      error: "Paperclip takes its instance admins from Authentik: a member of its admin group becomes instance admin when he signs in",
+    });
+  }
+  // a request target in absolute form, which a client inside the network can send to the port
+  const absolute = await new Promise((resolve, reject) => {
+    const request = http.request({ host: "127.0.0.1", port, method: "POST", path: `http://paperclip:${port}/api/bootstrap/claim`, headers: { "Content-Type": "application/json" } }, (response) => {
+      let body = "";
+      response.on("data", (chunk) => (body += chunk));
+      response.on("end", () => resolve({ status: response.statusCode, body }));
+    });
+    request.on("error", reject);
+    request.end("{}");
+  });
+  assert.equal(absolute.status, 403);
+  assert.match(absolute.body, /takes its instance admins from Authentik/);
+  // every other request reaches Paperclip
+  assert.equal((await (await fetch(`http://127.0.0.1:${port}/paperclip/api/bootstrap/claim`)).json()).url, "/api/bootstrap/claim");
+  assert.equal((await (await fetch(`http://127.0.0.1:${port}/paperclip/api/bootstrap/claims`, { method: "POST", body: "{}" })).json()).url, "/api/bootstrap/claims");
+
+  // without OIDC_ADMIN_GROUP the claim reaches Paperclip
+  const plain = start(oidc);
+  t.after(() => plain.child.kill());
+  const plainPort = await plain.ready;
+  assert.equal((await (await fetch(`http://127.0.0.1:${plainPort}/paperclip/api/bootstrap/claim`, { method: "POST", body: "{}" })).json()).url, "/api/bootstrap/claim");
+  assert.doesNotMatch(plain.output(), /instance admins are|join the company/);
+});
+
 test("a wrong setting stops the start with a message that names it", async () => {
   for (const [env, message] of [
     [{ PAPERCLIP_BASE_PATH: "paperclip" }, /paperclip: configuration error: PAPERCLIP_BASE_PATH is "paperclip"/],
@@ -213,6 +264,14 @@ test("a wrong setting stops the start with a message that names it", async () =>
       /OIDC_ISSUER_URL is set and PAPERCLIP_PUBLIC_URL is not/],
     [{ PAPERCLIP_PUBLIC_URL: "https://swarm-01", OIDC_ISSUER_URL: "https://swarm-01/auth/application/o/paperclip/", OIDC_CLIENT_ID: "paperclip", OIDC_CLIENT_SECRET_FILE: "/nonexistent/oidc_client_secret" },
       /paperclip: configuration error: OIDC_CLIENT_SECRET_FILE names \/nonexistent\/oidc_client_secret, which cannot be read: ENOENT/],
+    [{ OIDC_ADMIN_GROUP: "Paperclip Admins" },
+      /paperclip: configuration error: OIDC_ADMIN_GROUP is set and OIDC_ISSUER_URL is not; the groups come from the ID token of the identity provider/],
+    [{ PAPERCLIP_PUBLIC_URL: "https://swarm-01", OIDC_ISSUER_URL: "https://swarm-01/auth/application/o/paperclip/", OIDC_CLIENT_ID: "paperclip", OIDC_CLIENT_SECRET_FILE: "/nonexistent/oidc_client_secret", OIDC_MEMBER_GROUP: "Engineering" },
+      /paperclip: configuration error: OIDC_MEMBER_GROUP is set and OIDC_MEMBER_COMPANY is not/],
+    [{ PAPERCLIP_PUBLIC_URL: "https://swarm-01", OIDC_ISSUER_URL: "https://swarm-01/auth/application/o/paperclip/", OIDC_CLIENT_ID: "paperclip", OIDC_CLIENT_SECRET_FILE: "/nonexistent/oidc_client_secret", OIDC_MEMBER_GROUP: "Engineering", OIDC_MEMBER_COMPANY: "E2E Company" },
+      /paperclip: configuration error: OIDC_MEMBER_GROUP is set and OIDC_ADMIN_GROUP is not/],
+    [{ PAPERCLIP_PUBLIC_URL: "https://swarm-01", OIDC_ISSUER_URL: "https://swarm-01/auth/application/o/paperclip/", OIDC_CLIENT_ID: "paperclip", OIDC_CLIENT_SECRET_FILE: "/nonexistent/oidc_client_secret", OIDC_SESSION_MAX_AGE: "1.5h" },
+      /paperclip: configuration error: OIDC_SESSION_MAX_AGE is "1\.5h"; set a duration from 1m to 30d, such as 8h, 30m or 3600 for seconds/],
     [{ FORWARDED_TRUSTED_NETWORKS: "10.0.0.0/8, proxy" },
       /paperclip: configuration error: invalid FORWARDED_TRUSTED_NETWORKS entry 'proxy': it must be an IPv4 or IPv6 address with an optional prefix length/],
   ]) {

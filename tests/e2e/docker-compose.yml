@@ -1,7 +1,8 @@
-# End-to-end stack of tests/run-e2e.sh. The network is internal: Paperclip
-# reaches nothing outside the stack. The secrets are test values of this stack
-# only. tests/run-e2e.sh names the compose project, the images of the proxy,
-# the browser and dex and the owner label of each run.
+# End-to-end stack of tests/run-e2e.sh, with Authentik as the identity
+# provider. Every network is internal: Paperclip reaches nothing outside the
+# stack. The secrets and passwords are test values of this stack only.
+# tests/run-e2e.sh names the compose project, the images of the proxy, the
+# browser and Authentik and the owner label of each run.
 
 # the machine queue attributes the containers to the run that started them, and
 # tests/run-e2e.sh removes only a stack whose containers carry its owner
@@ -9,11 +10,51 @@ x-labels: &labels
   claude.machine-run: ${PACTA_LOCK_HOLDER_MACHINE:-}
   paperclip.e2e-owner: ${E2E_OWNER:?run the stack through tests/run-e2e.sh}
 
+x-authentik: &authentik
+  labels: *labels
+  build:
+    context: authentik
+    args:
+      # the newest release of Authentik, which tests/run-e2e.sh reads from GitHub
+      # for the ranges that use Authentik; the build stops without it
+      AUTHENTIK_VERSION: ${AUTHENTIK_VERSION:-}
+  image: ${E2E_AUTHENTIK_IMAGE:?run the stack through tests/run-e2e.sh}
+  user: "1000:1000"
+  # Authentik ends when its database goes away during its start, as the first start of postgres does
+  restart: on-failure
+  environment:
+    AUTHENTIK_SECRET_KEY: file:///run/secrets/authentik_secret_key
+    AUTHENTIK_POSTGRESQL__HOST: authentik-db
+    AUTHENTIK_POSTGRESQL__USER: authentik
+    AUTHENTIK_POSTGRESQL__NAME: authentik
+    AUTHENTIK_POSTGRESQL__PASSWORD: file:///run/secrets/authentik_db_password
+    AUTHENTIK_ERROR_REPORTING__ENABLED: "false"
+    AUTHENTIK_DISABLE_UPDATE_CHECK: "true"
+    # the address of Authentik for Paperclip and the browser; an instance the
+    # bootstrap token set up refuses to start without a base URL
+    AUTHENTIK_WEB__BASE_URL: http://authentik:9000
+    # the API token of akadmin, with which the browser suite changes a group
+    AUTHENTIK_BOOTSTRAP_TOKEN: ${PAPERCLIP_E2E_AUTHENTIK_TOKEN:?run the stack through tests/run-e2e.sh}
+    # the values of blueprints/paperclip.yaml
+    PAPERCLIP_E2E_OIDC_CLIENT_SECRET: ${PAPERCLIP_E2E_OIDC_CLIENT_SECRET:?run the stack through tests/run-e2e.sh}
+    PAPERCLIP_E2E_USER_PASSWORD: ${PAPERCLIP_E2E_USER_PASSWORD:?run the stack through tests/run-e2e.sh}
+  secrets:
+    - authentik_secret_key
+    - authentik_db_password
+  depends_on:
+    authentik-db:
+      condition: service_healthy
+
 services:
-  # below the base path /paperclip, the way the deployment runs it
+  # below the base path /paperclip, the way the deployment runs it, with the
+  # email and password sign-in of upstream; tests/run-e2e.sh starts it again
+  # with PAPERCLIP_E2E_OIDC_ISSUER, which switches the sign-in through
+  # Authentik on for the accounts that exist already, and with
+  # PAPERCLIP_E2E_OIDC_SESSION_MAX_AGE, the longest session
   # the image under test: this build gives it the tag of the run, and the product
   # name as well, so the pipeline publishes the image that was tested; the other
-  # services use the tag of the run
+  # services use the tag of the run; with E2E_IMAGE, tests/run-e2e.sh tags that
+  # image with the tag of the run instead of building this service
   paperclip:
     labels: *labels
     image: ${E2E_APP_IMAGE:?run the stack through tests/run-e2e.sh}
@@ -21,18 +62,51 @@ services:
       context: ../..
       tags:
         - mwaeckerlin/paperclip
+    # the user node of the image
+    user: "1000:1000"
     environment:
       PAPERCLIP_BASE_PATH: /paperclip
       PAPERCLIP_PUBLIC_URL: http://proxy:8080/paperclip
       BETTER_AUTH_SECRET_FILE: /run/secrets/better_auth_secret
-      OIDC_ISSUER_URL: http://dex:5556/dex
+      OIDC_ISSUER_URL: ${PAPERCLIP_E2E_OIDC_ISSUER:-}
       OIDC_CLIENT_ID: paperclip
       OIDC_CLIENT_SECRET_FILE: /run/secrets/oidc_client_secret
+      OIDC_SESSION_MAX_AGE: ${PAPERCLIP_E2E_OIDC_SESSION_MAX_AGE:-}
     secrets:
       - better_auth_secret
       - oidc_client_secret
     volumes:
       - data:/paperclip
+    pids_limit: 2048
+    stop_grace_period: 90s
+    networks:
+      - e2e
+
+  # below the base path /sso behind the proxy, with the sign-in through
+  # Authentik alone and the default scopes openid profile email: the groups in
+  # the ID token name the instance admins and the members of the company
+  # "E2E Company"
+  paperclip-oidc:
+    labels: *labels
+    image: ${E2E_APP_IMAGE:?run the stack through tests/run-e2e.sh}
+    pull_policy: never
+    # the user node of the image
+    user: "1000:1000"
+    environment:
+      PAPERCLIP_BASE_PATH: /sso
+      PAPERCLIP_PUBLIC_URL: http://proxy:8080/sso
+      BETTER_AUTH_SECRET_FILE: /run/secrets/better_auth_secret
+      OIDC_ISSUER_URL: http://authentik:9000/application/o/paperclip/
+      OIDC_CLIENT_ID: paperclip
+      OIDC_CLIENT_SECRET_FILE: /run/secrets/oidc_client_secret
+      OIDC_ADMIN_GROUP: Paperclip Admins
+      OIDC_MEMBER_GROUP: Paperclip Members
+      OIDC_MEMBER_COMPANY: E2E Company
+    secrets:
+      - better_auth_secret
+      - oidc_client_secret
+    volumes:
+      - oidc-data:/paperclip
     pids_limit: 2048
     stop_grace_period: 90s
     networks:
@@ -45,6 +119,8 @@ services:
     labels: *labels
     image: ${E2E_APP_IMAGE:?run the stack through tests/run-e2e.sh}
     pull_policy: never
+    # the user node of the image
+    user: "1000:1000"
     environment:
       PAPERCLIP_PUBLIC_URL: http://paperclip-root:3100
       BETTER_AUTH_SECRET_FILE: /run/secrets/better_auth_secret
@@ -56,19 +132,21 @@ services:
     networks:
       - e2e
 
-  # at the root with the sign-in page that goes straight to dex, and a client
-  # secret dex does not know
+  # at the root with the sign-in through Authentik without groups, under a name
+  # of its own, and a client secret Authentik does not know
   paperclip-sso:
     labels: *labels
     image: ${E2E_APP_IMAGE:?run the stack through tests/run-e2e.sh}
     pull_policy: never
+    # the user node of the image
+    user: "1000:1000"
     environment:
       PAPERCLIP_PUBLIC_URL: http://paperclip-sso:3100
       BETTER_AUTH_SECRET_FILE: /run/secrets/better_auth_secret
-      OIDC_ISSUER_URL: http://dex:5556/dex
+      OIDC_ISSUER_URL: http://authentik:9000/application/o/paperclip/
       OIDC_CLIENT_ID: paperclip
       OIDC_CLIENT_SECRET_FILE: /run/secrets/oidc_wrong_client_secret
-      OIDC_PROVIDER_NAME: Dex
+      OIDC_PROVIDER_NAME: Single Sign-On
       OIDC_AUTO_REDIRECT: "true"
     secrets:
       - better_auth_secret
@@ -78,18 +156,73 @@ services:
     networks:
       - e2e
 
-  # the OpenID Connect provider
-  dex:
+  # at the root with the sign-in through Authentik, the way upstream offers its
+  # MCP gateway: upstream needs an https address or one on localhost for it,
+  # and the browser suite reaches this address through a relay on its own
+  # localhost:3100 (tests/e2e/browser/conftest.py)
+  paperclip-mcp:
     labels: *labels
-    build: dex
-    image: ${E2E_DEX_IMAGE:?run the stack through tests/run-e2e.sh}
-    user: "1001:1001"
+    image: ${E2E_APP_IMAGE:?run the stack through tests/run-e2e.sh}
+    pull_policy: never
+    # the user node of the image
+    user: "1000:1000"
     environment:
-      DEX_CLIENT_SECRET: ${PAPERCLIP_E2E_OIDC_CLIENT_SECRET:?run the stack through tests/run-e2e.sh}
+      PAPERCLIP_PUBLIC_URL: http://localhost:3100
+      BETTER_AUTH_SECRET_FILE: /run/secrets/better_auth_secret
+      OIDC_ISSUER_URL: http://authentik:9000/application/o/paperclip/
+      OIDC_CLIENT_ID: paperclip
+      OIDC_CLIENT_SECRET_FILE: /run/secrets/oidc_client_secret
+      OIDC_ADMIN_GROUP: Paperclip Admins
+    secrets:
+      - better_auth_secret
+      - oidc_client_secret
+    # tests/run-e2e.sh starts it again on the same database
+    volumes:
+      - mcp-data:/paperclip
+    pids_limit: 2048
+    stop_grace_period: 90s
     networks:
       - e2e
 
-  # Traefik with the route of the deployment: PathPrefix(`/paperclip`), no StripPrefix
+  authentik-db:
+    labels: *labels
+    image: postgres:latest
+    user: postgres:postgres
+    environment:
+      POSTGRES_USER: authentik
+      POSTGRES_DB: authentik
+      POSTGRES_PASSWORD_FILE: /run/secrets/authentik_db_password
+    secrets:
+      - authentik_db_password
+    # a volume of the run with its owner label, in place of an anonymous volume of the image
+    volumes:
+      - authentik-db:/var/lib/postgresql
+    healthcheck:
+      # over TCP: the first start initialises the database on a server that listens on its socket only, then restarts it
+      test: [CMD-SHELL, "pg_isready -h 127.0.0.1 -U authentik -d authentik"]
+      interval: 3s
+      timeout: 3s
+      retries: 60
+    networks:
+      - idp
+
+  # the OpenID Connect provider, at the same address for Paperclip and the browser
+  authentik:
+    <<: *authentik
+    command: server
+    networks:
+      - idp
+      - e2e
+
+  # the worker applies the blueprint: groups, users, provider, application
+  authentik-worker:
+    <<: *authentik
+    command: worker
+    networks:
+      - idp
+
+  # Traefik with the route of the deployment: PathPrefix(`/paperclip`), no
+  # StripPrefix, and the same for /sso
   proxy:
     labels: *labels
     build: proxy
@@ -98,17 +231,32 @@ services:
     networks:
       - e2e
 
-  # Chromium through the proxy below /paperclip, and at the root without a base path
+  # Chromium through the proxy below /paperclip and /sso, at the root without a
+  # base path, and at paperclip-mcp through its relay
   browser:
     labels: *labels
     build: browser
     image: ${E2E_BROWSER_IMAGE:?run the stack through tests/run-e2e.sh}
+    # the user of the image, tests/e2e/browser/Dockerfile
+    user: tester
     environment:
       PROXY_URL: http://proxy:8080
       PREFIX: /paperclip
+      OIDC_PREFIX: /sso
       ROOT_URL: http://paperclip-root:3100
       SSO_URL: http://paperclip-sso:3100
-      DEX_URL: http://dex:5556/dex
+      # the service behind the relay on localhost:3100, paperclip-mcp
+      MCP_TARGET: http://paperclip-mcp:3100
+      AUTHENTIK_URL: http://authentik:9000
+      PAPERCLIP_E2E_USER_PASSWORD: ${PAPERCLIP_E2E_USER_PASSWORD:?run the stack through tests/run-e2e.sh}
+      PAPERCLIP_E2E_AUTHENTIK_TOKEN: ${PAPERCLIP_E2E_AUTHENTIK_TOKEN:?run the stack through tests/run-e2e.sh}
+      # the services of the range of tests/run-e2e.sh, which the suite waits for
+      PAPERCLIP_E2E_WAIT: ${PAPERCLIP_E2E_WAIT:?run the stack through tests/run-e2e.sh}
+      # the id paperclip-users list named for the account test_oidc_linked.py signs in to
+      PAPERCLIP_E2E_LINKED_USER_ID: ${PAPERCLIP_E2E_LINKED_USER_ID:-}
+    # the cookies of a browser from one run of the suite to the next (test_oidc_demoted.py)
+    volumes:
+      - browser-state:/state
     networks:
       - e2e
 
@@ -119,12 +267,29 @@ secrets:
     environment: PAPERCLIP_E2E_OIDC_CLIENT_SECRET
   oidc_wrong_client_secret:
     environment: PAPERCLIP_E2E_OIDC_WRONG_CLIENT_SECRET
+  authentik_secret_key:
+    environment: PAPERCLIP_E2E_AUTHENTIK_SECRET_KEY
+  authentik_db_password:
+    environment: PAPERCLIP_E2E_AUTHENTIK_DB_PASSWORD
 
 volumes:
   data:
     labels: *labels
+  oidc-data:
+    labels: *labels
+  mcp-data:
+    labels: *labels
+  authentik-db:
+    labels: *labels
+  browser-state:
+    labels: *labels
 
 networks:
+  # the browser, the proxy, the instances of Paperclip and Authentik
   e2e:
+    labels: *labels
+    internal: true
+  # Authentik, its worker and its database
+  idp:
     labels: *labels
     internal: true

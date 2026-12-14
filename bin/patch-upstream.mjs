@@ -10,10 +10,18 @@
 // router the base path as basename, and give Better Auth the origin.
 //
 // Upstream signs in with email and password only. With OIDC_ISSUER_URL the
-// patches add the generic OAuth plugin of Better Auth to its options and a
-// provider button to the sign-in page (app/configuration.mjs, oidcAuthConfig
-// and oidcHead). The rate limit of Better Auth reads the client address that
-// app/serve.mjs writes (ipAddressOptions).
+// patches add the generic OAuth plugin of Better Auth to its options, with the
+// companies and the access service of upstream for the roles from the groups
+// (app/configuration.mjs, oidcAuthConfig). The interface reads the provider
+// from the head of the page (oidcHead): the sign-in page offers only the
+// provider, and every page without a session, the page of the first admin and
+// the invitation included, sends the visitor to it. The rate limit of Better
+// Auth reads the client address that app/serve.mjs writes (ipAddressOptions).
+// A board API key of upstream and a personal connection to its MCP gateway work
+// only while the last sign-in of their user through the provider is younger
+// than OIDC_SESSION_MAX_AGE (boardKeySignInRefusal), and the verify step checks
+// that Better Auth still asks the link check of app/configuration.mjs before
+// it links an account.
 //
 // Every patch names the exact text it replaces and how often upstream carries
 // it; when upstream changes that text, the build stops and names file and text.
@@ -53,27 +61,164 @@ export function applyUiBranding(html, env = process.env) {
 
 const BETTER_AUTH_APPEND = `
 ${MARK} Better Auth routes at /api/auth below the base path, signs in through OpenID Connect with OIDC_ISSUER_URL, and counts each client by its address
-import { authBaseUrl, ipAddressOptions as paperclipIpAddressOptions, oidcAuthConfig as paperclipOidcAuthConfig } from "${CONFIGURATION}";
+import { randomUUID as paperclipRandomUUID } from "node:crypto";
+import { authBaseUrl, ipAddressOptions as paperclipIpAddressOptions, linkMarker as paperclipLinkMarker, OIDC_PROVIDER_ID as paperclipOidcProviderId, oidcAuthConfig as paperclipOidcAuthConfig, signInMarker as paperclipSignInMarker } from "${CONFIGURATION}";
+import { APIError as PaperclipAPIError, createAuthMiddleware as paperclipCreateAuthMiddleware } from "better-auth/api";
 import { genericOAuth as paperclipGenericOAuth } from "better-auth/plugins/generic-oauth";
+import { and as paperclipAnd, eq as paperclipEq, gt as paperclipGt, sql as paperclipSql } from "drizzle-orm";
+import { authAccounts as paperclipAccounts, authSessions as paperclipSessions, authVerifications as paperclipVerifications, companies as paperclipCompanies } from "@paperclipai/db";
+// what oidcAuthConfig takes from upstream: the companies with a name or an id,
+// the access service, which upstream loads after this module, the marker of
+// paperclip-users link, which a link uses up, whether an account of the
+// provider is linked to a user, the record of a sign-in through the provider
+// for the board API keys of its user, and the end of the sessions and the
+// sign-ins from before the start
+function paperclipOidcUpstream(db) {
+  return {
+    genericOAuth: paperclipGenericOAuth,
+    createAuthMiddleware: paperclipCreateAuthMiddleware,
+    APIError: PaperclipAPIError,
+    companies: (value, byId) =>
+      db
+        .select({ id: paperclipCompanies.id, name: paperclipCompanies.name, status: paperclipCompanies.status })
+        .from(paperclipCompanies)
+        .where(paperclipEq(byId ? paperclipCompanies.id : paperclipCompanies.name, value)),
+    access: () => import("../services/access.js").then((module) => module.accessService(db)),
+    consumeLinkMarker: async (userId, username) => {
+      if (!userId || !username) return false;
+      const removed = await db
+        .delete(paperclipVerifications)
+        .where(paperclipEq(paperclipVerifications.identifier, paperclipLinkMarker(userId, username)))
+        .returning({ expiresAt: paperclipVerifications.expiresAt });
+      return removed.some((marker) => marker.expiresAt > new Date());
+    },
+    linkedToProvider: async (userId) => {
+      if (!userId) return false;
+      const accounts = await db
+        .select({ id: paperclipAccounts.id })
+        .from(paperclipAccounts)
+        .where(paperclipAnd(paperclipEq(paperclipAccounts.userId, userId), paperclipEq(paperclipAccounts.providerId, paperclipOidcProviderId)))
+        .limit(1);
+      return accounts.length > 0;
+    },
+    // one row per user: a sign-in replaces the row of the last one
+    recordSignIn: (userId, seconds) =>
+      db.transaction(async (tx) => {
+        const identifier = paperclipSignInMarker(userId);
+        const now = new Date();
+        await tx.delete(paperclipVerifications).where(paperclipEq(paperclipVerifications.identifier, identifier));
+        await tx
+          .insert(paperclipVerifications)
+          .values({ id: paperclipRandomUUID(), identifier, value: userId, expiresAt: new Date(now.getTime() + seconds * 1000), createdAt: now, updatedAt: now });
+      }),
+    // the sessions and the sign-ins from before the start end that many seconds
+    // after their creation, where they would end later; the number of sessions
+    capSessions: (seconds) =>
+      db.transaction(async (tx) => {
+        const sessionLimit = paperclipSql\`\${paperclipSessions.createdAt} + make_interval(secs => \${seconds})\`;
+        const capped = await tx
+          .update(paperclipSessions)
+          .set({ expiresAt: sessionLimit })
+          .where(paperclipGt(paperclipSessions.expiresAt, sessionLimit))
+          .returning({ id: paperclipSessions.id });
+        const signInLimit = paperclipSql\`\${paperclipVerifications.createdAt} + make_interval(secs => \${seconds})\`;
+        await tx
+          .update(paperclipVerifications)
+          .set({ expiresAt: signInLimit })
+          .where(paperclipAnd(paperclipSql\`starts_with(\${paperclipVerifications.identifier}, \${paperclipSignInMarker("")})\`, paperclipGt(paperclipVerifications.expiresAt, signInLimit)));
+        return capped.length;
+      }),
+  };
+}
 `;
 
-// The sign-in page (upstream ui/src/pages/Auth.tsx) with the sign-in through
-// OpenID Connect: the server names the provider in the head of the page
-// (oidcHead of app/configuration.mjs). The page offers a button for it, opens
-// the provider at once with OIDC_AUTO_REDIRECT, shows the error the provider's
-// callback returns, and links an existing account after its password.
-const AUTH_PAGE_MODULE = `${MARK} the sign-in through OpenID Connect the server names in the head of the page
-type PaperclipOidc = { id: string; name: string; autoRedirect: boolean };
-type PaperclipOidcPath = "/sign-in/social" | "/link-social";
+// The board API keys and the personal connections of an assistant to the MCP
+// gateway of upstream: they work only while the last sign-in of their user
+// through the provider is younger than OIDC_SESSION_MAX_AGE
+// (boardKeySignInRefusal of app/configuration.mjs), in the authentication of
+// every request, in every token the gateway issues for a connection, and in
+// the handoff of a task a key or a connection started.
+const BOARD_AUTH_APPEND = `
+${MARK} a board API key works only while the last sign-in of its user through the provider is younger than OIDC_SESSION_MAX_AGE
+import { boardKeySignInRefusal as paperclipBoardKeySignInRefusal, signInMarker as paperclipSignInMarker } from "${CONFIGURATION}";
+import { and as paperclipAnd, eq as paperclipEq, gt as paperclipGt } from "drizzle-orm";
+import { authVerifications as paperclipVerifications } from "@paperclipai/db";
+// the answer to a board API key of this user, null while the key works
+export async function paperclipBoardKeyRefusal(db, userId) {
+  const refusal = paperclipBoardKeySignInRefusal();
+  if (!refusal) return null;
+  const signIns = await db
+    .select({ id: paperclipVerifications.id })
+    .from(paperclipVerifications)
+    .where(paperclipAnd(paperclipEq(paperclipVerifications.identifier, paperclipSignInMarker(userId)), paperclipGt(paperclipVerifications.expiresAt, new Date())))
+    .limit(1);
+  return signIns.length ? null : refusal;
+}
+`;
 
-function paperclipOidc(): PaperclipOidc | null {
+const BOARD_KEY_IMPORT = (from) => `
+${MARK} the board API key and the personal connection to the MCP gateway of a user without a recent sign-in through the provider
+import { paperclipBoardKeyRefusal } from "${from}";
+`;
+
+const MIDDLEWARE_BOARD_KEY = `        if (boardKey) {
+            ${MARK} the board API key of a user without a recent sign-in through the provider
+            const paperclipRefusal = await paperclipBoardKeyRefusal(db, boardKey.userId);
+            if (paperclipRefusal) {
+                next(unauthorized(paperclipRefusal));
+                return;
+            }
+            const access = await boardAuth.resolveBoardAccess(boardKey.userId);
+`;
+
+const HANDOFF_BOARD_KEY = `                throw forbidden("Handoff board key was revoked or expired");
+            ${MARK} the board API key of a user without a recent sign-in through the provider
+            const paperclipRefusal = await paperclipBoardKeyRefusal(db, row.actorId);
+            if (paperclipRefusal)
+                throw forbidden(paperclipRefusal);
+`;
+
+const HANDOFF_MCP_OAUTH = `        ${MARK} the personal connection to the MCP gateway of a user without a recent sign-in through the provider
+        if (source === "mcp_oauth" && await paperclipBoardKeyRefusal(db, row.actorId))
+            throw forbidden("Handoff assistant connection was revoked or expired");
+        if (source === "session") {
+`;
+
+// actorForGrant of upstream, which the authentication of an access token, the
+// refresh, the device flow and the authorization code all pass
+const MCP_PERSONAL_GRANT = `        if (grant.purpose !== "personal")
+            throw invalidGrant();
+        ${MARK} the personal connection of a user without a recent sign-in through the provider
+        if (await paperclipBoardKeyRefusal(queryDb, grant.userId))
+            throw invalidGrant();
+`;
+
+// The provider the server names in the head of the page (oidcHead of
+// app/configuration.mjs), for the sign-in page, the access check of the board
+// and the invitation page.
+export const OIDC_MODULE_FILE = "ui/src/lib/paperclip-oidc.ts";
+const OIDC_MODULE = `${MARK} the sign-in through OpenID Connect the server names in the head of the page
+export type PaperclipOidc = { id: string; name: string; autoRedirect: boolean; adminGroup: boolean };
+
+export function paperclipOidc(): PaperclipOidc | null {
   const meta = (name: string) => document.querySelector('meta[name="' + name + '"]')?.getAttribute("content") || null;
   const id = meta("paperclip-oidc-provider-id");
   const name = meta("paperclip-oidc-provider");
-  return id && name ? { id, name, autoRedirect: meta("paperclip-oidc-auto-redirect") === "true" } : null;
+  if (!id || !name) return null;
+  return {
+    id,
+    name,
+    autoRedirect: meta("paperclip-oidc-auto-redirect") === "true",
+    adminGroup: meta("paperclip-oidc-admin-group") === "true",
+  };
 }
+`;
 
-class PaperclipOidcError extends Error {}
+// The sign-in page (upstream ui/src/pages/Auth.tsx) with OpenID Connect: the
+// page offers only the provider, opens it at once with OIDC_AUTO_REDIRECT, and
+// shows the error the provider's callback returns.
+const AUTH_PAGE_MODULE = `${MARK} the sign-in through OpenID Connect the server names in the head of the page
+import { paperclipOidc, type PaperclipOidc } from "@/lib/paperclip-oidc";
 
 // the automatic redirect starts once per page load, never after an error, and
 // not again within 30 seconds in this tab, so a session cookie the browser
@@ -96,11 +241,20 @@ function paperclipOidcAutoAllowed(): boolean {
 // the error codes Better Auth returns to the sign-in page
 function paperclipOidcErrorMessage(code: string, description: string | null, name: string): string {
   const detail = description ? code + ": " + description : code;
-  if (code === "account_not_linked") {
-    return "A Paperclip account with the email address of your " + name + " account exists already. Sign in with its email and password once; Paperclip then links it to " + name + ", and afterwards " + name + " signs you in.";
+  if (code === "not_in_group") {
+    return "Your " + name + " account is in none of the groups that may use this Paperclip. Ask the administrator to add it to one of them. (" + detail + ")";
   }
-  if (code === "email_does_not_match") {
-    return "Your " + name + " account has another email address than the Paperclip account you signed in with, so Paperclip linked nothing. Sign in to " + name + " with the account of the same email address. (" + detail + ")";
+  if (code === "company_not_found") {
+    return "Your " + name + " account may use this Paperclip, and the company its members join does not exist yet. Ask the administrator to create it. (" + detail + ")";
+  }
+  if (code === "group_sync_failed") {
+    return "Paperclip could not take your role and your company from your " + name + " groups. Try again; if it fails again, ask the administrator. (" + detail + ")";
+  }
+  if (code === "account_not_linked") {
+    return "A Paperclip account with the email address of your " + name + " account exists already and is not linked to this " + name + " account, so " + name + " does not sign you in to it. Ask the administrator to link it with the command paperclip-users link in the Paperclip container, and tell him your email address and your " + name + " user name, then sign in again. (" + detail + ")";
+  }
+  if (code === "other_account_linked") {
+    return "A Paperclip account with the email address of your " + name + " account exists already and is linked to another " + name + " account, so " + name + " does not sign you in to it. Ask the administrator to remove that link with the command paperclip-users unlink and then to link your account with the command paperclip-users link in the Paperclip container, and tell him your email address and your " + name + " user name, then sign in again. (" + detail + ")";
   }
   if (code === "signup_disabled") {
     return "Paperclip has no account with the email address of your " + name + " account, and this instance creates no new accounts. Ask the administrator for an invitation. (" + detail + ")";
@@ -113,12 +267,12 @@ function paperclipOidcErrorMessage(code: string, description: string | null, nam
 
 // Better Auth answers with the address of the provider, which returns to
 // nextPath, or with an error to the sign-in page.
-async function paperclipStartOidc(oidc: PaperclipOidc, path: PaperclipOidcPath, nextPath: string): Promise<void> {
+async function paperclipStartOidc(oidc: PaperclipOidc, nextPath: string): Promise<void> {
   const failed = (detail: string) =>
-    new PaperclipOidcError("Paperclip could not start the sign-in through " + oidc.name + ". Try again in a few minutes, or sign in with your email and password. (" + detail + ")");
+    new Error("Paperclip could not start the sign-in through " + oidc.name + ". Try again in a few minutes. (" + detail + ")");
   let response: Response;
   try {
-    response = await fetch("/api/auth" + path, {
+    response = await fetch("/api/auth/sign-in/social", {
       method: "POST",
       credentials: "include",
       headers: { "Content-Type": "application/json" },
@@ -135,7 +289,7 @@ async function paperclipStartOidc(oidc: PaperclipOidc, path: PaperclipOidcPath, 
   const payload = (await response.json().catch(() => null)) as { url?: unknown; code?: unknown; message?: unknown } | null;
   if (response.status === 429) {
     const seconds = Number(response.headers.get("X-Retry-After")) || 10;
-    throw new PaperclipOidcError("Too many sign-ins from this address in a short time. Try again in " + seconds + " seconds. (HTTP 429)");
+    throw new Error("Too many sign-ins from this address in a short time. Try again in " + seconds + " seconds. (HTTP 429)");
   }
   if (!response.ok || typeof payload?.url !== "string" || !payload.url) {
     throw failed("HTTP " + response.status + (payload?.code ? " " + String(payload.code) : "") + (payload?.message ? ": " + String(payload.message) : ""));
@@ -148,15 +302,14 @@ async function paperclipStartOidc(oidc: PaperclipOidc, path: PaperclipOidcPath, 
 const AUTH_PAGE_STATE = `const errorId = "auth-error";
   const oidc = useMemo(paperclipOidc, []);
   const oidcError = oidc ? searchParams.get("error") : null;
-  const oidcLink = oidcError === "account_not_linked";
   const [oidcRedirecting, setOidcRedirecting] = useState(false);
 `;
 
-const AUTH_PAGE_START = `  const beginOidc = (path: PaperclipOidcPath) => {
+const AUTH_PAGE_START = `  const beginOidc = () => {
     if (!oidc) return;
     setError(null);
     setOidcRedirecting(true);
-    paperclipStartOidc(oidc, path, nextPath).catch((err: unknown) => {
+    paperclipStartOidc(oidc, nextPath).catch((err: unknown) => {
       setOidcRedirecting(false);
       setError(err instanceof Error ? err.message : String(err));
     });
@@ -165,37 +318,79 @@ const AUTH_PAGE_START = `  const beginOidc = (path: PaperclipOidcPath) => {
   useEffect(() => {
     if (!oidc?.autoRedirect || oidcError) return;
     if (healthQuery.isLoading || isSessionLoading || session || bootError || healthQuery.data?.cloud) return;
-    if (paperclipOidcAutoAllowed()) beginOidc("/sign-in/social");
+    if (paperclipOidcAutoAllowed()) beginOidc();
   });
 
   const mutation = useMutation({`;
 
+const AUTH_PAGE_SUBTITLE = `            {oidc
+              ? "Sign in with your " + oidc.name + " account."
+              : mode === "sign_in"
+              ? "Use your email and password to access this instance."`;
+
+// with the provider, its button replaces the email and password form and the
+// switch to the creation of an account
 const AUTH_PAGE_BUTTON = `          {oidc && (
             <div className="mt-6 space-y-3">
-              {oidcError && (
-                <p role="alert" className="text-xs text-destructive">
-                  {paperclipOidcErrorMessage(oidcError, searchParams.get("error_description"), oidc.name)}
+              {(error || oidcError) && (
+                <p id={errorId} role="alert" className="text-xs text-destructive">
+                  {error ?? paperclipOidcErrorMessage(oidcError ?? "", searchParams.get("error_description"), oidc.name)}
                 </p>
               )}
-              {session ? (
-                <Button type="button" className="w-full" onClick={() => navigate(nextPath, { replace: true })}>
-                  Continue to Paperclip
-                </Button>
-              ) : (
-                !oidcLink && (
-                  <Button type="button" variant="outline" className="w-full" onClick={() => beginOidc("/sign-in/social")}>
-                    Sign in with {oidc.name}
-                  </Button>
-                )
-              )}
+              <Button type="button" className="w-full" onClick={() => beginOidc()}>
+                Sign in with {oidc.name}
+              </Button>
             </div>
           )}
+          {!oidc && (
+          <>
           <form
             className="mt-6 space-y-4"`;
 
+const AUTH_PAGE_FORM_END = `              {mode === "sign_in" ? "Create one" : "Sign in"}
+            </button>
+          </div>
+          </>
+          )}
+`;
+
+// The access check of the board (upstream ui/src/components/CloudAccessGate.tsx):
+// with the provider, a visitor without a session goes to the sign-in page from
+// every page, the page of the first admin included; with OIDC_ADMIN_GROUP the
+// group names the instance admins, so the board shows no page of the first
+// admin and does not poll for its claim.
+const GATE_IMPORT = `import { clearCloudSignInAttempt } from "@/lib/cloud-sign-in";
+${MARK} the sign-in through OpenID Connect
+import { paperclipOidc } from "@/lib/paperclip-oidc";
+`;
+
+const GATE_SIGN_IN = `  if (isAuthenticatedMode && !sessionQuery.data && paperclipOidc()) {
+    const next = encodeURIComponent(\`\${location.pathname}\${location.search}\`);
+    return <Navigate to={\`/auth?next=\${next}\`} replace />;
+  }
+
+  if (isBootstrapPending) {
+`;
+
+// The invitation page (upstream ui/src/pages/InviteLanding.tsx): with the
+// provider, a visitor without a session signs in through it and returns to
+// the invitation, in place of the email and password form of the page.
+const INVITE_IMPORT = `import { Link, Navigate, useNavigate, useParams } from "@/lib/router";
+${MARK} the sign-in through OpenID Connect
+import { paperclipOidc } from "@/lib/paperclip-oidc";
+`;
+
+const INVITE_SIGN_IN = `  if (requiresHumanAccount && paperclipOidc()) {
+    return <Navigate to={"/auth?next=" + encodeURIComponent("/invite/" + token)} replace />;
+  }
+
+  if (inviteJoinRequestStatus === "pending_approval" && !canCompleteAcceptedHumanInvite) {`;
+
 // file, text upstream carries, its replacement, the counts allowed, and code
-// appended to the file once the replacements are made
+// appended to the file once the replacements are made; or a file the patches
+// create, with its content
 export const PATCHES = [
+  { file: OIDC_MODULE_FILE, create: OIDC_MODULE },
   {
     file: "ui/src/main.tsx",
     replacements: [
@@ -219,25 +414,39 @@ export const PATCHES = [
     replacements: [
       ["export function AuthPage() {", `${AUTH_PAGE_MODULE}export function AuthPage() {`, [1]],
       ['const errorId = "auth-error";\n', AUTH_PAGE_STATE, [1]],
-      ["    if (session) {\n      clearCloudSignInAttempt();", "    if (session && !oidcError) {\n      clearCloudSignInAttempt();", [1]],
       ["  const mutation = useMutation({", AUTH_PAGE_START, [1]],
       [
-        "        await authApi.signInEmail({ email: email.trim(), password });\n        return;",
-        '        await authApi.signInEmail({ email: email.trim(), password });\n        if (oidc && oidcLink) {\n          setOidcRedirecting(true);\n          await paperclipStartOidc(oidc, "/link-social", nextPath);\n          return "redirect";\n        }\n        return;',
-        [1],
-      ],
-      ["    onSuccess: async () => {\n", '    onSuccess: async (result) => {\n      if (result === "redirect") return;\n', [1]],
-      [
-        "      setError(describeError(err).body);",
-        "      setOidcRedirecting(false);\n      setError(err instanceof PaperclipOidcError ? err.message : describeError(err).body);",
-        [1],
-      ],
-      [
         "  if (healthQuery.isLoading || isSessionLoading || session) {",
-        "  if (healthQuery.isLoading || isSessionLoading || (session && !oidcError) || oidcRedirecting) {",
+        "  if (healthQuery.isLoading || isSessionLoading || session || oidcRedirecting) {",
         [1],
       ],
+      ['            {mode === "sign_in"\n              ? "Use your email and password to access this instance."', AUTH_PAGE_SUBTITLE, [1]],
       ['          <form\n            className="mt-6 space-y-4"', AUTH_PAGE_BUTTON, [1]],
+      ['              {mode === "sign_in" ? "Create one" : "Sign in"}\n            </button>\n          </div>\n', AUTH_PAGE_FORM_END, [1]],
+    ],
+  },
+  {
+    file: "ui/src/components/CloudAccessGate.tsx",
+    replacements: [
+      ['import { clearCloudSignInAttempt } from "@/lib/cloud-sign-in";\n', GATE_IMPORT, [1]],
+      [
+        '&& data.bootstrapStatus === "bootstrap_pending"\n',
+        '&& data.bootstrapStatus === "bootstrap_pending" && !paperclipOidc()?.adminGroup\n',
+        [1],
+      ],
+      [
+        'const isBootstrapPending = isAuthenticatedMode && healthQuery.data?.bootstrapStatus === "bootstrap_pending";',
+        'const isBootstrapPending = isAuthenticatedMode && healthQuery.data?.bootstrapStatus === "bootstrap_pending" && !paperclipOidc()?.adminGroup;',
+        [1],
+      ],
+      ["  if (isBootstrapPending) {\n", GATE_SIGN_IN, [1]],
+    ],
+  },
+  {
+    file: "ui/src/pages/InviteLanding.tsx",
+    replacements: [
+      ['import { Link, useNavigate, useParams } from "@/lib/router";\n', INVITE_IMPORT, [1]],
+      ['  if (inviteJoinRequestStatus === "pending_approval" && !canCompleteAcceptedHumanInvite) {', INVITE_SIGN_IN, [1]],
     ],
   },
   {
@@ -255,9 +464,28 @@ export const PATCHES = [
       ["baseURL: baseUrl,", "baseURL: authBaseUrl(baseUrl),", [1]],
       // both instances of upstream, the loopback one included, take these options
       ["cookiePrefix: deriveAuthCookiePrefix(),", "cookiePrefix: deriveAuthCookiePrefix(),\n        ipAddress: paperclipIpAddressOptions(),", [1]],
-      ["const defaultAuth = betterAuth(authConfig);", "paperclipOidcAuthConfig(authConfig, paperclipGenericOAuth);\n    const defaultAuth = betterAuth(authConfig);", [1]],
+      ["const defaultAuth = betterAuth(authConfig);", "paperclipOidcAuthConfig(authConfig, paperclipOidcUpstream(db));\n    const defaultAuth = betterAuth(authConfig);", [1]],
     ],
     append: BETTER_AUTH_APPEND,
+  },
+  { file: "server/dist/services/board-auth.js", replacements: [], append: BOARD_AUTH_APPEND },
+  {
+    file: "server/dist/middleware/auth.js",
+    replacements: [["        if (boardKey) {\n            const access = await boardAuth.resolveBoardAccess(boardKey.userId);\n", MIDDLEWARE_BOARD_KEY, [1]]],
+    append: BOARD_KEY_IMPORT("../services/board-auth.js"),
+  },
+  {
+    file: "server/dist/services/case-handoff-authority.js",
+    replacements: [
+      ['                throw forbidden("Handoff board key was revoked or expired");\n', HANDOFF_BOARD_KEY, [1]],
+      ['        if (source === "session") {\n', HANDOFF_MCP_OAUTH, [1]],
+    ],
+    append: BOARD_KEY_IMPORT("./board-auth.js"),
+  },
+  {
+    file: "server/dist/services/public-mcp/oauth.js",
+    replacements: [['        if (grant.purpose !== "personal")\n            throw invalidGrant();\n', MCP_PERSONAL_GRANT, [1]]],
+    append: BOARD_KEY_IMPORT("../board-auth.js"),
   },
 ];
 
@@ -299,8 +527,69 @@ function rootAbsolute(text, pattern) {
   return [...text.matchAll(pattern)].map((match) => match[0]).filter((url) => !url.includes(PLACEHOLDER));
 }
 
-// The checks of the built result; every finding names its file.
-export function verifyBuild(app) {
+// The access service of upstream, which the sign-in through the provider
+// calls for the roles from the groups (oidcAuthConfig, applyGroupAccess);
+// without it every sign-in with OIDC_ADMIN_GROUP ends in group_sync_failed.
+export const ACCESS_SERVICE = "server/dist/services/access.js";
+export const ACCESS_METHODS = ["promoteInstanceAdmin", "demoteInstanceAdmin", "getMembership", "ensureMembership", "ensureRoleDefaultGrants"];
+// paperclip-users, beside the configuration in the image, names the postgres
+// client of upstream it reads the database with (POSTGRES_CLIENT of app/users.mjs)
+const USERS = path.join(path.dirname(CONFIGURATION), "users.mjs");
+
+async function usersPostgresClient() {
+  try {
+    return (await import(pathToFileURL(USERS).href)).POSTGRES_CLIENT ?? null;
+  } catch (error) {
+    return error;
+  }
+}
+
+// The findings on the compiled access service: the exported function
+// accessService, and every method the sign-in calls in the object it returns.
+export function accessServiceFindings(text) {
+  const unusable = "the sign-in cannot set the roles from the groups of the provider";
+  if (text === null) return [`${ACCESS_SERVICE} is missing: ${unusable}`];
+  const start = text.search(/^export function accessService\(/m);
+  if (start < 0) return [`${ACCESS_SERVICE} exports no function accessService: ${unusable}`];
+  // the end of accessService, and the last return statement at the indentation of its body
+  const end = text.indexOf("\n    };\n}", start);
+  const open = end < 0 ? -1 : text.lastIndexOf("\n    return {\n", end);
+  const body = open < start ? "" : text.slice(open + "\n    return {\n".length, end);
+  const keys = new Set(body.split("\n").map((line) => line.trim().match(/^([A-Za-z_$][\w$]*)\s*[,:]?$|^([A-Za-z_$][\w$]*)\s*:/)).filter(Boolean).map((match) => match[1] ?? match[2]));
+  const missing = ACCESS_METHODS.filter((name) => !keys.has(name));
+  return missing.length ? [`the accessService of ${ACCESS_SERVICE} returns no ${missing.join(", ")}: ${unusable}`] : [];
+}
+
+// The check of Better Auth that refuses the link of a provider account to the
+// user with its email address unless paperclip-users link named the account
+// (refuseUnnamedLink of app/configuration.mjs): oidcAuthConfig switches
+// implicit linking on and requireLocalEmailVerified off, so a Better Auth that
+// no longer calls user.validateUserInfo, or calls it under another name or
+// action, would hand an existing account to any account of the provider with
+// its email address. File, pattern, and what it checks.
+export const BETTER_AUTH_DIST = "server/node_modules/better-auth/dist";
+export const LINK_CHECKS = [
+  [
+    `${BETTER_AUTH_DIST}/utils/validate-user-info.mjs`,
+    /const validate = ctx\.context\.options\.user\?\.validateUserInfo;[\s\S]*?if \(result\?\.error\) throw new APIError\("FORBIDDEN"/,
+    "assertValidUserInfo calls user.validateUserInfo and refuses on its error",
+  ],
+  [
+    `${BETTER_AUTH_DIST}/oauth2/link-account.mjs`,
+    /await assertValidUserInfo\(c, \{[^;]*?action: "link-account"\s*\}\s*\}\);\s*const createdAccount = await c\.context\.internalAdapter\.linkAccount\(/,
+    'the implicit link calls assertValidUserInfo with the action "link-account" before it links the account',
+  ],
+  [
+    `${BETTER_AUTH_DIST}/oauth2/link-account.mjs`,
+    /await assertValidUserInfo\(c, \{[^;]*?action: "sign-in"\s*\}\s*\}\);/,
+    'the sign-in of a linked account calls assertValidUserInfo with the action "sign-in"',
+  ],
+];
+
+// The checks of the built result; every finding names its file. postgresClient
+// is the client paperclip-users names, null when it names none, or the error
+// that stopped its import.
+export function verifyBuild(app, postgresClient) {
   const findings = [];
   const read = (file) => fs.readFileSync(path.join(app, file), "utf8");
   const exists = (file) => fs.existsSync(path.join(app, file));
@@ -333,6 +622,9 @@ export function verifyBuild(app) {
   if (!scripts.some((name) => read(`${dist}/assets/${name}`).includes("paperclip-oidc-provider-id"))) {
     findings.push(`no script in ${dist}/assets reads paperclip-oidc-provider-id: the sign-in page offers no OpenID Connect`);
   }
+  if (!scripts.some((name) => read(`${dist}/assets/${name}`).includes("paperclip-oidc-admin-group"))) {
+    findings.push(`no script in ${dist}/assets reads paperclip-oidc-admin-group: the board offers the claim of the first admin despite OIDC_ADMIN_GROUP`);
+  }
 
   const manifest = JSON.parse(read(`${dist}/site.webmanifest`));
   const manifestUrls = [manifest.id, manifest.start_url, manifest.scope, ...(manifest.icons ?? []).map((icon) => icon.src)];
@@ -343,6 +635,14 @@ export function verifyBuild(app) {
   for (const patch of PATCHES.filter((entry) => entry.file.startsWith("server/"))) {
     if (!read(patch.file).includes(MARK)) findings.push(`${patch.file} is not patched`);
   }
+  for (const [file, pattern, what] of LINK_CHECKS) {
+    if (!exists(file)) findings.push(`${file} is missing: Better Auth cannot be checked to refuse an unnamed link of an existing account`);
+    else if (!pattern.test(read(file))) findings.push(`${file} no longer shows that ${what}: an account of the provider could take over the existing account with its email address`);
+  }
+  findings.push(...accessServiceFindings(exists(ACCESS_SERVICE) ? read(ACCESS_SERVICE) : null));
+  if (postgresClient instanceof Error) findings.push(`${USERS} cannot be loaded (${postgresClient.message}): paperclip-users cannot read the database`);
+  else if (!postgresClient) findings.push(`${USERS} names no postgres client: paperclip-users cannot read the database`);
+  else if (!fs.existsSync(postgresClient)) findings.push(`${postgresClient} is missing: paperclip-users cannot read the database`);
   if (!fs.existsSync(CONFIGURATION)) findings.push(`${CONFIGURATION} is missing`);
   return findings;
 }
@@ -350,20 +650,25 @@ export function verifyBuild(app) {
 export function patchApp(app) {
   for (const patch of PATCHES) {
     const file = path.join(app, patch.file);
+    if (patch.create !== undefined) {
+      if (fs.existsSync(file)) throw new PatchError(`${patch.file} exists already; upstream added a file of that name, check whether the patch still applies`);
+      fs.writeFileSync(file, patch.create);
+      continue;
+    }
     fs.writeFileSync(file, patchText(patch.file, fs.readFileSync(file, "utf8"), patch));
   }
   const manifest = path.join(app, MANIFEST);
   fs.writeFileSync(manifest, relativeManifest(fs.readFileSync(manifest, "utf8")));
 }
 
-function main() {
+async function main() {
   const [command, app] = process.argv.slice(2);
   try {
     if (command === "patch" && app) {
       patchApp(app);
       console.log(`patch-upstream: ${PATCHES.length} files and ${MANIFEST} patched`);
     } else if (command === "verify" && app) {
-      const findings = verifyBuild(app);
+      const findings = verifyBuild(app, await usersPostgresClient());
       if (findings.length) throw new PatchError(findings.join("\n"));
       console.log("patch-upstream: the build serves below a base path");
     } else {

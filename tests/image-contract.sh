@@ -4,6 +4,8 @@
 #   - the patches of bin/patch-upstream.mjs hold in the image (verify);
 #   - the start is wired: tini, upstream's entrypoint, app/serve.mjs ahead of
 #     Paperclip, and the health check;
+#   - the command paperclip-users of the administrator is installed, and the
+#     command line of upstream that the README names runs;
 #   - a wrong setting, of the base path, of OpenID Connect or of the trusted
 #     proxy networks, stops the start with a message that names it.
 #
@@ -66,6 +68,32 @@ else
     _fail "declares_health_check" "${HEALTHCHECK}"
 fi
 
+# paperclip-users lies on the PATH, names its usage, and loads the postgres
+# client of upstream: without a running Paperclip the database does not answer
+OUTPUT=$(docker run --rm --pull=never --entrypoint paperclip-users "${IMAGE}" 2>&1)
+STATUS=$?
+if [[ ${STATUS} -eq 2 && "${OUTPUT}" == "paperclip-users: usage: paperclip-users list | paperclip-users link <email> <username> [--days <n>] | paperclip-users unlink <email>" ]]; then
+    _pass "users_command_names_its_usage"
+else
+    _fail "users_command_names_its_usage" "status ${STATUS}: ${OUTPUT}"
+fi
+OUTPUT=$(timeout 120 docker run --rm --pull=never --entrypoint paperclip-users "${IMAGE}" list 2>&1)
+STATUS=$?
+if [[ ${STATUS} -eq 1 && "${OUTPUT}" == "paperclip-users: the database does not answer; is Paperclip running in this container?" ]]; then
+    _pass "users_command_reaches_for_the_database_of_paperclip"
+else
+    _fail "users_command_reaches_for_the_database_of_paperclip" "status ${STATUS}: ${OUTPUT}"
+fi
+
+# the command of upstream that prints the bootstrap_ceo invite, as the README names it
+OUTPUT=$(timeout 300 docker run --rm --pull=never --entrypoint node -w /app "${IMAGE}" cli/node_modules/tsx/dist/cli.mjs cli/src/index.ts auth bootstrap-ceo --help 2>&1)
+STATUS=$?
+if [[ ${STATUS} -eq 0 && "${OUTPUT}" == *"bootstrap-ceo"* ]]; then
+    _pass "bootstrap_ceo_command_runs_in_the_image"
+else
+    _fail "bootstrap_ceo_command_runs_in_the_image" "status ${STATUS}: ${OUTPUT}"
+fi
+
 VOLUMES=$(docker image inspect --format '{{json .Config.Volumes}}' "${IMAGE}")
 if [[ "${VOLUMES}" == *'"/paperclip"'* ]]; then
     _pass "declares_volume_paperclip"
@@ -99,6 +127,13 @@ _refuses refuses_secret_set_twice 'BETTER_AUTH_SECRET and BETTER_AUTH_SECRET_FIL
     BETTER_AUTH_SECRET=one BETTER_AUTH_SECRET_FILE=/etc/hostname
 _refuses refuses_openid_connect_without_public_url 'OIDC_ISSUER_URL is set and PAPERCLIP_PUBLIC_URL is not' \
     OIDC_ISSUER_URL=https://swarm-01/auth/application/o/paperclip/ OIDC_CLIENT_ID=paperclip OIDC_CLIENT_SECRET_FILE=/etc/hostname
+_refuses refuses_member_group_without_company 'OIDC_MEMBER_GROUP is set and OIDC_MEMBER_COMPANY is not' \
+    PAPERCLIP_PUBLIC_URL=https://swarm-01 OIDC_ISSUER_URL=https://swarm-01/auth/application/o/paperclip/ OIDC_CLIENT_ID=paperclip \
+    OIDC_CLIENT_SECRET_FILE=/etc/hostname OIDC_MEMBER_GROUP=Engineering
+_refuses refuses_admin_group_without_issuer 'OIDC_ADMIN_GROUP is set and OIDC_ISSUER_URL is not' "OIDC_ADMIN_GROUP=Platform Admins"
+_refuses refuses_session_max_age_without_unit_it_knows 'OIDC_SESSION_MAX_AGE is "8 hours"; set a duration from 1m to 30d' \
+    PAPERCLIP_PUBLIC_URL=https://swarm-01 OIDC_ISSUER_URL=https://swarm-01/auth/application/o/paperclip/ OIDC_CLIENT_ID=paperclip \
+    OIDC_CLIENT_SECRET_FILE=/etc/hostname "OIDC_SESSION_MAX_AGE=8 hours"
 _refuses refuses_invalid_forwarded_trusted_networks "invalid FORWARDED_TRUSTED_NETWORKS entry 'proxy'" \
     "FORWARDED_TRUSTED_NETWORKS=10.0.0.0/8, proxy"
 

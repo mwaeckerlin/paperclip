@@ -27,4 +27,6 @@ jobs:
     with:
       architectures: '["amd64","arm64"]'
       free-disk: true
+      # one job per command and architecture on the image of the build; the durations stand in TESTS.md
+      test-jobs: '["npm run test:contracts", "npm run test:e2e:image:password", "npm run test:e2e:image:oidc", "npm run test:e2e:image:link"]'
     secrets: inherit

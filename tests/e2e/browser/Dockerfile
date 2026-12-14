@@ -8,6 +8,8 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 RUN playwright install --with-deps chromium
 RUN useradd --create-home tester
+# the volume of the stack at /state takes over this owner at its creation
+RUN mkdir /state && chown tester:tester /state
 COPY conftest.py test_*.py ./
 USER tester
 CMD ["pytest", "-v", "--tb=short", "-W", "error", "-p", "no:cacheprovider"]
