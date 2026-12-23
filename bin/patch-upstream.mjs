@@ -136,8 +136,7 @@ function paperclipOidcUpstream(db) {
 // gateway of upstream: they work only while the last sign-in of their user
 // through the provider is younger than OIDC_SESSION_MAX_AGE
 // (boardKeySignInRefusal of app/configuration.mjs), in the authentication of
-// every request, in every token the gateway issues for a connection, and in
-// the handoff of a task a key or a connection started.
+// every request and in every token the gateway issues for a connection.
 const BOARD_AUTH_APPEND = `
 ${MARK} a board API key works only while the last sign-in of its user through the provider is younger than OIDC_SESSION_MAX_AGE
 import { boardKeySignInRefusal as paperclipBoardKeySignInRefusal, signInMarker as paperclipSignInMarker } from "${CONFIGURATION}";
@@ -169,19 +168,6 @@ const MIDDLEWARE_BOARD_KEY = `        if (boardKey) {
                 return;
             }
             const access = await boardAuth.resolveBoardAccess(boardKey.userId);
-`;
-
-const HANDOFF_BOARD_KEY = `                throw forbidden("Handoff board key was revoked or expired");
-            ${MARK} the board API key of a user without a recent sign-in through the provider
-            const paperclipRefusal = await paperclipBoardKeyRefusal(db, row.actorId);
-            if (paperclipRefusal)
-                throw forbidden(paperclipRefusal);
-`;
-
-const HANDOFF_MCP_OAUTH = `        ${MARK} the personal connection to the MCP gateway of a user without a recent sign-in through the provider
-        if (source === "mcp_oauth" && await paperclipBoardKeyRefusal(db, row.actorId))
-            throw forbidden("Handoff assistant connection was revoked or expired");
-        if (source === "session") {
 `;
 
 // actorForGrant of upstream, which the authentication of an access token, the
@@ -475,14 +461,6 @@ export const PATCHES = [
     append: BOARD_KEY_IMPORT("../services/board-auth.js"),
   },
   {
-    file: "server/dist/services/case-handoff-authority.js",
-    replacements: [
-      ['                throw forbidden("Handoff board key was revoked or expired");\n', HANDOFF_BOARD_KEY, [1]],
-      ['        if (source === "session") {\n', HANDOFF_MCP_OAUTH, [1]],
-    ],
-    append: BOARD_KEY_IMPORT("./board-auth.js"),
-  },
-  {
     file: "server/dist/services/public-mcp/oauth.js",
     replacements: [['        if (grant.purpose !== "personal")\n            throw invalidGrant();\n', MCP_PERSONAL_GRANT, [1]]],
     append: BOARD_KEY_IMPORT("../board-auth.js"),
@@ -490,6 +468,85 @@ export const PATCHES = [
 ];
 
 const MANIFEST = "ui/public/site.webmanifest";
+
+// No patch covers the handoff of a task, so the code the server loads uses its table only in HANDOFF_TABLE_USES, each statement once while its file exists.
+export const HANDOFF_ACTOR = "restoreCaseHandoffActor";
+// SQL ignores the case of a name without quotes; only the definition of the table may name its constraints case_handoffs_…
+const HANDOFF_DEFINITION = "packages/db/src/schema/cases.ts";
+const handoffUses = (file, text) =>
+  (text.match(/\bcaseHandoffs\b/g) ?? []).length + (text.match(file === HANDOFF_DEFINITION ? /\bcase_handoffs\b/gi : /\bcase_handoffs\w*/gi) ?? []).length;
+export const HANDOFF_TABLE_USES = {
+  "server/dist/services/agent-deletion.js": [
+    'issueComments, caseHandoffs, principalPermissionGrants } from "@paperclipai/db";',
+    "// Dormant case_handoffs rows have ON DELETE RESTRICT on from_agent_id / to_agent_id.",
+    "await tx.delete(caseHandoffs).where(and(eq(caseHandoffs.companyId, companyId), or(eq(caseHandoffs.fromAgentId, id), eq(caseHandoffs.toAgentId, id))));",
+  ],
+  "packages/db/src/schema/cases.ts": ['export const caseHandoffs = pgTable("case_handoffs", {'],
+  "packages/db/src/schema/index.ts": ["  cases,\n  caseHandoffs,\n  caseAccessSources,\n"],
+};
+// the code the server loads: its compiled modules, and every code file of the
+// workspace packages below packages outside node_modules, which the tsx loader
+// also runs as TypeScript
+const CODE = /\.(?:[cm]?js|[cm]?ts)$/;
+const HANDOFF_RISK = "which uses the board API key or the personal connection to the MCP gateway of its user without the check of his last sign-in through the provider";
+
+export function handoffFindings(app) {
+  const findings = [];
+  // the entries of a directory, a symlink resolved to what it names; one that
+  // names nothing is a finding
+  const entries = (directory) =>
+    fs.readdirSync(path.join(app, directory)).sort().flatMap((name) => {
+      const file = path.posix.join(directory, name);
+      try {
+        return [{ file, name, directory: fs.statSync(path.join(app, file)).isDirectory() }];
+      } catch (error) {
+        findings.push(`${file} cannot be read (${error.code}): the build cannot check that it runs no handoff of a task`);
+        return [];
+      }
+    });
+  // every directory once, also where symlinks lead to it twice or in a circle
+  const visited = (seen, directory) => {
+    const real = fs.realpathSync(path.join(app, directory));
+    if (seen.has(real)) return true;
+    seen.add(real);
+    return false;
+  };
+  const check = (file, text) => {
+    if (text.includes(HANDOFF_ACTOR)) {
+      findings.push(`${file} carries ${HANDOFF_ACTOR}: upstream runs the handoff of a task again, ${HANDOFF_RISK}; patch it before the build`);
+    }
+    let known = 0;
+    for (const statement of HANDOFF_TABLE_USES[file] ?? []) {
+      const found = count(text, statement);
+      if (found !== 1) {
+        findings.push(
+          `${file} carries ${JSON.stringify(statement.trim())} ${found} times instead of 1: upstream changed its use of the table of the handoffs of tasks; ` +
+            "check that it runs no handoff and adapt HANDOFF_TABLE_USES",
+        );
+      }
+      known += found * handoffUses(file, statement);
+    }
+    const uses = handoffUses(file, text);
+    if (uses > known) {
+      findings.push(
+        `${file} uses the table of the handoffs of tasks (caseHandoffs, case_handoffs) ${uses - known} times beyond the statements the patches allow: ` +
+          `upstream may run the handoff of a task again, ${HANDOFF_RISK}; patch it before the build`,
+      );
+    }
+  };
+  const scanned = new Set();
+  const scan = (directory) => {
+    if (visited(scanned, directory)) return;
+    for (const entry of entries(directory)) {
+      if (entry.directory) {
+        if (entry.name !== "node_modules") scan(entry.file);
+      } else if (CODE.test(entry.name)) check(entry.file, fs.readFileSync(path.join(app, entry.file), "utf8"));
+    }
+  };
+  scan("server/dist");
+  if (fs.existsSync(path.join(app, "packages"))) scan("packages");
+  return findings;
+}
 
 function count(text, original) {
   return text.split(original).length - 1;
@@ -635,6 +692,7 @@ export function verifyBuild(app, postgresClient) {
   for (const patch of PATCHES.filter((entry) => entry.file.startsWith("server/"))) {
     if (!read(patch.file).includes(MARK)) findings.push(`${patch.file} is not patched`);
   }
+  findings.push(...handoffFindings(app));
   for (const [file, pattern, what] of LINK_CHECKS) {
     if (!exists(file)) findings.push(`${file} is missing: Better Auth cannot be checked to refuse an unnamed link of an existing account`);
     else if (!pattern.test(read(file))) findings.push(`${file} no longer shows that ${what}: an account of the provider could take over the existing account with its email address`);
@@ -647,7 +705,20 @@ export function verifyBuild(app, postgresClient) {
   return findings;
 }
 
+// The bundle upstream's own image starts; the patches leave it as it is, and the
+// CMD of this image starts server/dist/index.js instead.
+export const UNPATCHED_RUNTIME = "server/dist-runtime";
+
+// what verify reports beside its findings
+export function verifyNotes(app) {
+  return fs.existsSync(path.join(app, UNPATCHED_RUNTIME))
+    ? [`${UNPATCHED_RUNTIME} is the unpatched bundle of upstream; the CMD of the image starts server/dist/index.js and does not run it`]
+    : [];
+}
+
 export function patchApp(app) {
+  const handoff = handoffFindings(app);
+  if (handoff.length) throw new PatchError(handoff.join("\n"));
   for (const patch of PATCHES) {
     const file = path.join(app, patch.file);
     if (patch.create !== undefined) {
@@ -670,6 +741,7 @@ async function main() {
     } else if (command === "verify" && app) {
       const findings = verifyBuild(app, await usersPostgresClient());
       if (findings.length) throw new PatchError(findings.join("\n"));
+      for (const note of verifyNotes(app)) console.log(`patch-upstream: ${note}`);
       console.log("patch-upstream: the build serves below a base path");
     } else {
       throw new PatchError("usage: patch-upstream.mjs patch|verify <app directory>");

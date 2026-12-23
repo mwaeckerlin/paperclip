@@ -2,7 +2,7 @@
 #
 # The upstream image carries the whole source tree with its installed
 # dependencies, the built interface and the compiled server. This build patches
-# the interface source and six compiled server modules (bin/patch-upstream.mjs),
+# the interface source and five compiled server modules (bin/patch-upstream.mjs),
 # builds the interface again, and starts the server with app/serve.mjs, which
 # serves every request below PAPERCLIP_BASE_PATH. The upstream image is not
 # headless and cannot be: the agents Paperclip runs start the shells and the

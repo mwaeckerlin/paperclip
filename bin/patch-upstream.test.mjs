@@ -4,8 +4,10 @@
 // case-handoff-authority.js and oauth.js (the MCP gateway), the compiled
 // better-auth.js, and excerpts of
 // link-account.mjs and validate-user-info.mjs of Better Auth 1.7.16 of
-// v2026.1207.0, the others of v2026.1023.0; and of the checks of the built
-// result on a built tree in a temporary directory.
+// v2026.1207.0, the compiled agent-deletion.js and schema/cases.ts and
+// schema/index.ts of the package db of v2026.1221.0, the others of
+// v2026.1023.0; and of the checks of the built result on a built tree in a
+// temporary directory.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -14,6 +16,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { OIDC_MODULE_FILE, PATCHES, accessServiceFindings, patchApp, patchText, relativeManifest, verifyBuild } from "./patch-upstream.mjs";
+import * as patchUpstream from "./patch-upstream.mjs";
 
 const FIXTURES = fileURLToPath(new URL("./fixtures/", import.meta.url));
 const fixture = (name) => fs.readFileSync(path.join(FIXTURES, name), "utf8");
@@ -114,13 +117,6 @@ test("a board API key and a personal connection to the MCP gateway work only whi
   assert.equal(middleware.split(agentKeys).length - 1, 1);
   assert.equal(middleware.split("paperclipBoardKeyRefusal(").length - 1, 1);
   assert.ok(middleware.indexOf("paperclipBoardKeyRefusal(db, boardKey.userId)") < middleware.indexOf(agentKeys));
-  // the handoff of a task a board API key started
-  const handoff = patchText("server/dist/services/case-handoff-authority.js", fixture("case-handoff-authority.js"), patchOf("server/dist/services/case-handoff-authority.js"));
-  assert.match(handoff, /throw forbidden\("Handoff board key was revoked or expired"\);\n.*\n {12}const paperclipRefusal = await paperclipBoardKeyRefusal\(db, row\.actorId\);\n {12}if \(paperclipRefusal\)\n {16}throw forbidden\(paperclipRefusal\);\n {8}\}\n/);
-  assert.match(handoff, /\nimport \{ paperclipBoardKeyRefusal \} from "\.\/board-auth\.js";\n/);
-  // the handoff of a task a personal connection to the MCP gateway started
-  assert.match(handoff, /\n {8}\}\n.*\n {8}if \(source === "mcp_oauth" && await paperclipBoardKeyRefusal\(db, row\.actorId\)\)\n {12}throw forbidden\("Handoff assistant connection was revoked or expired"\);\n {8}if \(source === "session"\) \{\n {12}if \(!context\.sessionId\)\n/);
-  assert.equal(handoff.split('if (source === "session") {').length - 1, 1);
   // every token of a personal connection to the MCP gateway: its access token,
   // its refresh, the device flow and the authorization code all ask actorForGrant
   const gateway = patchText("server/dist/services/public-mcp/oauth.js", fixture("oauth.js"), patchOf("server/dist/services/public-mcp/oauth.js"));
@@ -132,25 +128,51 @@ test("a board API key and a personal connection to the MCP gateway work only whi
   // code upstream changed stops the build
   assert.throws(() => patchText("server/dist/middleware/auth.js", fixture("auth.js").replace("const access = await boardAuth.resolveBoardAccess(boardKey.userId);", "const access = await boardAuth.resolveAccess(boardKey);"), patchOf("server/dist/middleware/auth.js")),
     /server\/dist\/middleware\/auth\.js carries "if \(boardKey\) \{\\n {12}const access = await boardAuth\.resolveBoardAccess\(boardKey\.userId\);" 0 times instead of 1/);
-  assert.throws(() => patchText("server/dist/services/case-handoff-authority.js", fixture("case-handoff-authority.js").replace("Handoff board key was revoked or expired", "Handoff key is gone"), patchOf("server/dist/services/case-handoff-authority.js")),
-    /case-handoff-authority\.js carries "throw forbidden\(\\"Handoff board key was revoked or expired\\"\);" 0 times instead of 1/);
-  assert.throws(() => patchText("server/dist/services/case-handoff-authority.js", fixture("case-handoff-authority.js").replace('if (source === "session") {', 'if (source === "session" || source === "cookie") {'), patchOf("server/dist/services/case-handoff-authority.js")),
-    /case-handoff-authority\.js carries "if \(source === \\"session\\"\) \{" 0 times instead of 1/);
   assert.throws(() => patchText("server/dist/services/public-mcp/oauth.js", fixture("oauth.js").replace('if (grant.purpose !== "personal")', 'if (!["personal", "team"].includes(grant.purpose))'), patchOf("server/dist/services/public-mcp/oauth.js")),
     /public-mcp\/oauth\.js carries "if \(grant\.purpose !== \\"personal\\"\)\\n {12}throw invalidGrant\(\);" 0 times instead of 1/);
 });
 
-test("the patches create the module that reads the provider from the head of the page", (t) => {
+// The files of the upstream image the patches read, at their place in it, and
+// the files of v2026.1221.0 that name the table of the retired handoffs of
+// tasks: agent-deletion.js, which deletes their rows, and the schema of the
+// package db, which defines and exports the table.
+const HANDOFF_TABLE_FILES = {
+  "server/dist/services/agent-deletion.js": "agent-deletion.js",
+  "packages/db/src/schema/cases.ts": "schema-cases.ts",
+  "packages/db/src/schema/index.ts": "schema-index.ts",
+  "packages/db/package.json": null,
+};
+const RELEASE_FILES = {
+  "ui/src/main.tsx": "main.tsx",
+  "ui/vite.config.ts": "vite.config.ts",
+  "ui/src/pages/Auth.tsx": "Auth.tsx",
+  "ui/src/components/CloudAccessGate.tsx": "CloudAccessGate.tsx",
+  "ui/src/pages/InviteLanding.tsx": "InviteLanding.tsx",
+  "ui/public/site.webmanifest": "site.webmanifest",
+  "server/dist/ui-branding.js": "ui-branding.ts",
+  "server/dist/auth/better-auth.js": "better-auth.js",
+  "server/dist/services/board-auth.js": "board-auth.js",
+  "server/dist/middleware/auth.js": "auth.js",
+  "server/dist/services/public-mcp/oauth.js": "oauth.js",
+  ...HANDOFF_TABLE_FILES,
+};
+
+// a file of the tree: a fixture, or for null the package.json of a workspace package
+function writeInto(app, file, source) {
+  fs.mkdirSync(path.dirname(path.join(app, file)), { recursive: true });
+  fs.writeFileSync(path.join(app, file), source === null ? `{"name":"@paperclipai/${path.basename(path.dirname(file))}"}\n` : fixture(source));
+}
+
+function upstreamTree(t) {
   const app = fs.mkdtempSync(path.join(os.tmpdir(), "paperclip-patch-"));
   t.after(() => fs.rmSync(app, { recursive: true }));
-  for (const patch of PATCHES.filter((entry) => entry.create === undefined)) {
-    fs.mkdirSync(path.dirname(path.join(app, patch.file)), { recursive: true });
-    const source = { "ui/src/main.tsx": "main.tsx", "ui/vite.config.ts": "vite.config.ts", "server/dist/ui-branding.js": "ui-branding.ts" }[patch.file] ?? path.basename(patch.file);
-    fs.writeFileSync(path.join(app, patch.file), fixture(source));
-  }
+  for (const [file, source] of Object.entries(RELEASE_FILES)) writeInto(app, file, source);
   fs.mkdirSync(path.join(app, "ui/src/lib"), { recursive: true });
-  fs.mkdirSync(path.join(app, "ui/public"), { recursive: true });
-  fs.writeFileSync(path.join(app, "ui/public/site.webmanifest"), fixture("site.webmanifest"));
+  return app;
+}
+
+test("the patches create the module that reads the provider from the head of the page", (t) => {
+  const app = upstreamTree(t);
   patchApp(app);
   const module = fs.readFileSync(path.join(app, OIDC_MODULE_FILE), "utf8");
   assert.match(module, /\nexport function paperclipOidc\(\): PaperclipOidc \| null \{\n/);
@@ -160,6 +182,106 @@ test("the patches create the module that reads the provider from the head of the
   assert.match(module, /adminGroup: meta\("paperclip-oidc-admin-group"\) === "true",/);
   // a file of that name from upstream stops the build
   assert.throws(() => patchApp(app), /ui\/src\/lib\/paperclip-oidc\.ts exists already/);
+});
+
+test("a release without the handoff of a task is patched, and a module that runs a handoff with the board API key of its user stops the build", (t) => {
+  // v2026.1221.0 retired the handoff: no case-handoff-authority.js, and
+  // agent-deletion.js only deletes the rows of the handoffs
+  const app = upstreamTree(t);
+  assert.doesNotThrow(() => patchApp(app));
+  for (const patch of PATCHES.filter((entry) => entry.file.startsWith("server/"))) {
+    assert.match(fs.readFileSync(path.join(app, patch.file), "utf8"), /\/\/ mwaeckerlin\/paperclip:/, patch.file);
+  }
+  assert.equal(fs.readFileSync(path.join(app, "server/dist/services/agent-deletion.js"), "utf8"), fixture("agent-deletion.js"));
+  // restoreCaseHandoffActor of v2026.1207.0, at its place or moved, stops the
+  // build before any file is patched
+  for (const file of ["server/dist/services/case-handoff-authority.js", "server/dist/services/handoffs/authority.js"]) {
+    const release = upstreamTree(t);
+    fs.mkdirSync(path.dirname(path.join(release, file)), { recursive: true });
+    fs.writeFileSync(path.join(release, file), fixture("case-handoff-authority.js"));
+    assert.throws(() => patchApp(release), (error) => error.message ===
+      `${file} carries restoreCaseHandoffActor: upstream runs the handoff of a task again, which uses the board API key or the personal connection to the MCP gateway ` +
+        "of its user without the check of his last sign-in through the provider; patch it before the build");
+    assert.equal(fs.readFileSync(path.join(release, "ui/src/main.tsx"), "utf8"), fixture("main.tsx"), file);
+    assert.ok(!fs.existsSync(path.join(release, OIDC_MODULE_FILE)), file);
+  }
+});
+
+test("any use of the table of the handoffs beyond the deletion of the rows of an agent, its definition and its export stops the build", (t) => {
+  const risk = "which uses the board API key or the personal connection to the MCP gateway of its user without the check of his last sign-in through the provider";
+  const beyond = (file, times) =>
+    `${file} uses the table of the handoffs of tasks (caseHandoffs, case_handoffs) ${times} times beyond the statements the patches allow: ` +
+    `upstream may run the handoff of a task again, ${risk}; patch it before the build`;
+  const stops = (release, findings) => {
+    assert.throws(() => patchApp(release), (error) => error.message === findings.join("\n"));
+    assert.equal(fs.readFileSync(path.join(release, "ui/src/main.tsx"), "utf8"), fixture("main.tsx"));
+  };
+  // the handoff authority of v2026.1207.0 under another function name, reading the table
+  const renamed = fixture("case-handoff-authority.js")
+    .replace("restoreCaseHandoffActor", "resumeCaseTransfer")
+    .replace("import { agentApiKeys,", "import { caseHandoffs, agentApiKeys,")
+    .replace("    const parsed = actorContextSchema", "    const [current] = await db.select().from(caseHandoffs).where(eq(caseHandoffs.id, row.id));\n    const parsed = actorContextSchema");
+  // in a compiled module, in an .mjs file, as .mts and .cts in the src and
+  // dist of a workspace package, also of one below a directory without
+  // package.json, and in a code file of a package outside src and dist
+  for (const file of [
+    "server/dist/services/case-dispatch.js",
+    "server/dist/services/case-dispatch.mjs",
+    "packages/db/src/case-dispatch.mts",
+    "packages/adapters/hermes/dist/case-dispatch.cts",
+    "packages/adapters/hermes/lib/case-dispatch.cjs",
+    "packages/db/scripts/case-dispatch.ts",
+  ]) {
+    const release = upstreamTree(t);
+    if (file.startsWith("packages/adapters/")) writeInto(release, "packages/adapters/hermes/package.json", null);
+    fs.mkdirSync(path.dirname(path.join(release, file)), { recursive: true });
+    fs.writeFileSync(path.join(release, file), renamed);
+    stops(release, [beyond(file, 3)]);
+  }
+  // the function name in an .mjs file
+  const mjs = upstreamTree(t);
+  fs.writeFileSync(path.join(mjs, "server/dist/services/case-handoff-authority.mjs"), fixture("case-handoff-authority.js"));
+  stops(mjs, [`server/dist/services/case-handoff-authority.mjs carries restoreCaseHandoffActor: upstream runs the handoff of a task again, ${risk}; patch it before the build`]);
+  // raw SQL on the table in a file that may name it, beside the statements it may carry
+  const sql = upstreamTree(t);
+  fs.appendFileSync(path.join(sql, "server/dist/services/agent-deletion.js"), "export const pendingTransfers = (db) => db.execute(sql`select * from case_handoffs where state = 'pending_dispatch'`);\n");
+  stops(sql, [beyond("server/dist/services/agent-deletion.js", 1)]);
+  // SQL ignores the case of a name without quotes, and a name that starts
+  // with the one of the table is a use outside the definition of the table
+  const upper = upstreamTree(t);
+  fs.appendFileSync(path.join(upper, "server/dist/services/agent-deletion.js"), "export const pendingTransfers = (db) => db.execute(sql`SELECT * FROM CASE_HANDOFFS WHERE state = 'pending_dispatch'`);\n");
+  stops(upper, [beyond("server/dist/services/agent-deletion.js", 1)]);
+  const longer = upstreamTree(t);
+  fs.writeFileSync(path.join(longer, "server/dist/services/case-dispatch.js"), "export const pendingTransfers = (db) => db.execute(sql`select * from case_handoffs_v2 join Case_Handoffs_Queue using (id)`);\n");
+  stops(longer, [beyond("server/dist/services/case-dispatch.js", 2)]);
+  // the name of the table in TypeScript keeps its case, and the constraints
+  // case_handoffs_… in the definition of the table are no use
+  const named = upstreamTree(t);
+  fs.writeFileSync(path.join(named, "server/dist/services/case-retirement.js"), "export const CaseHandoffsRetired = true;\nexport const retiredCaseHandoffSuperseded = true;\n");
+  assert.doesNotThrow(() => patchApp(named));
+  assert.match(fixture("schema-cases.ts"), /"case_handoffs_[a-z_]+"/);
+  // an allowed statement twice, or changed, is no longer the one the patches know
+  const deletion = "await tx.delete(caseHandoffs).where(and(eq(caseHandoffs.companyId, companyId), or(eq(caseHandoffs.fromAgentId, id), eq(caseHandoffs.toAgentId, id))));";
+  const twice = upstreamTree(t);
+  fs.writeFileSync(path.join(twice, "server/dist/services/agent-deletion.js"), fixture("agent-deletion.js").replace(deletion, `${deletion}\n    ${deletion}`));
+  stops(twice, [`server/dist/services/agent-deletion.js carries ${JSON.stringify(deletion)} 2 times instead of 1: upstream changed its use of the table of the handoffs of tasks; check that it runs no handoff and adapt HANDOFF_TABLE_USES`]);
+  const changed = upstreamTree(t);
+  fs.writeFileSync(path.join(changed, "server/dist/services/agent-deletion.js"), fixture("agent-deletion.js").replace("await tx.delete(caseHandoffs)", "await tx.update(caseHandoffs).set({ state: \"pending_dispatch\" })"));
+  stops(changed, [
+    `server/dist/services/agent-deletion.js carries ${JSON.stringify(deletion)} 0 times instead of 1: upstream changed its use of the table of the handoffs of tasks; check that it runs no handoff and adapt HANDOFF_TABLE_USES`,
+    beyond("server/dist/services/agent-deletion.js", 4),
+  ]);
+  // a symlinked directory is followed, and a symlink that names nothing is a finding
+  const linked = upstreamTree(t);
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), "paperclip-linked-"));
+  t.after(() => fs.rmSync(outside, { recursive: true }));
+  fs.writeFileSync(path.join(outside, "case-dispatch.ts"), renamed);
+  fs.symlinkSync(outside, path.join(linked, "packages/db/src/linked"));
+  fs.symlinkSync(path.join(outside, "missing"), path.join(linked, "server/dist/missing"));
+  stops(linked, [
+    "server/dist/missing cannot be read (ENOENT): the build cannot check that it runs no handoff of a task",
+    beyond("packages/db/src/linked/case-dispatch.ts", 3),
+  ]);
 });
 
 test("the sign-in page offers only the provider, starts it at once when told and shows its errors", () => {
@@ -261,8 +383,8 @@ function builtTree(t, change = () => {}) {
   write("server/dist/auth/better-auth.js", "// mwaeckerlin/paperclip: patched");
   write("server/dist/services/board-auth.js", "// mwaeckerlin/paperclip: patched");
   write("server/dist/middleware/auth.js", "// mwaeckerlin/paperclip: patched");
-  write("server/dist/services/case-handoff-authority.js", "// mwaeckerlin/paperclip: patched");
   write("server/dist/services/public-mcp/oauth.js", "// mwaeckerlin/paperclip: patched");
+  for (const [file, source] of Object.entries(HANDOFF_TABLE_FILES)) writeInto(app, file, source);
   write("server/node_modules/better-auth/dist/oauth2/link-account.mjs", fixture("link-account.mjs"));
   write("server/node_modules/better-auth/dist/utils/validate-user-info.mjs", fixture("validate-user-info.mjs"));
   write("server/dist/services/access.js", fixture("access.js"));
@@ -280,6 +402,27 @@ const clientIn = (app) => path.join(app, "packages/db/node_modules/postgres/src/
 test("a build below the base path passes the checks", (t) => {
   const app = builtTree(t);
   assert.deepEqual(inTree(verifyBuild(app, clientIn(app))), []);
+  assert.deepEqual(patchUpstream.verifyNotes(app), []);
+});
+
+test("verify names the unpatched bundle server/dist-runtime of upstream, which the CMD of the image does not run", (t) => {
+  const app = builtTree(t, (write) => write("server/dist-runtime/index.mjs", "export {};\n"));
+  assert.deepEqual(inTree(verifyBuild(app, clientIn(app))), []);
+  assert.deepEqual(patchUpstream.verifyNotes(app), ["server/dist-runtime is the unpatched bundle of upstream; the CMD of the image starts server/dist/index.js and does not run it"]);
+  const dockerfile = fs.readFileSync(new URL("../Dockerfile", import.meta.url), "utf8");
+  const cmd = dockerfile.match(/^CMD (\[.*\])$/m);
+  assert.ok(cmd, "the Dockerfile has a CMD in exec form");
+  assert.equal(JSON.parse(cmd[1]).at(-1), "server/dist/index.js");
+  assert.doesNotMatch(cmd[1], /dist-runtime/);
+});
+
+test("a built server that runs the handoff of a task again is a finding that names its file", (t) => {
+  const file = "server/dist/services/case-handoff-authority.js";
+  const app = builtTree(t, (write) => write(file, fixture("case-handoff-authority.js")));
+  assert.deepEqual(inTree(verifyBuild(app, clientIn(app))), [
+    `${file} carries restoreCaseHandoffActor: upstream runs the handoff of a task again, which uses the board API key or the personal connection to the MCP gateway ` +
+      "of its user without the check of his last sign-in through the provider; patch it before the build",
+  ]);
 });
 
 test("every URL outside the base path in the built result is a finding that names its file", (t) => {

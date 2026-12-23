@@ -1,5 +1,9 @@
 # Changelog
 
+- 2026-12-23 **1.0.18**
+    - The image builds again on the Paperclip release 2026.1221.0, which no longer hands a task over with the board API key or the assistant connection of the user who started it; the build stops when a later release carries the handoff function again or uses the table of the handoffs for more than deleting the rows of a deleted agent
+    - The README names the work of the agents in the name of a user that `OIDC_SESSION_MAX_AGE` does not limit, so the agents keep working while the user is away: a Retry Paperclip saves or starts by itself, the Retry an agent presses, chat and email messages to an agent, voice calls and the connections an agent asks for
+
 - 2026-12-14 **1.0.17**
     - With `OIDC_ISSUER_URL` the identity provider is the only way in: a visitor without a session goes straight to the provider from every page, the page of a new instance and invitations included; email and password neither sign in nor create an account, and the sign-in page shows only «Sign in with Authentik»
     - `OIDC_AUTO_REDIRECT` is now `true` by default; `false` keeps the button on the sign-in page

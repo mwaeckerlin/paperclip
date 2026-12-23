@@ -61,6 +61,14 @@ else
     _fail "start_loads_serve_ahead_of_paperclip" "entrypoint ${ENTRYPOINT}, command ${CMD}"
 fi
 
+# upstream's own CMD starts its unpatched bundle server/dist-runtime
+if [[ "${CMD}" == *'"server/dist/index.js"]' && "${CMD}" != *dist-runtime* \
+   && "${OUTPUT}" == *"patch-upstream: server/dist-runtime is the unpatched bundle of upstream; the CMD of the image starts server/dist/index.js and does not run it"* ]]; then
+    _pass "start_runs_the_patched_server_and_not_dist_runtime"
+else
+    _fail "start_runs_the_patched_server_and_not_dist_runtime" "command ${CMD}, verify ${OUTPUT}"
+fi
+
 HEALTHCHECK=$(docker image inspect --format '{{json .Config.Healthcheck.Test}}' "${IMAGE}")
 if [[ "${HEALTHCHECK}" == '["CMD","node","/opt/paperclip-base-path/health.mjs"]' ]]; then
     _pass "declares_health_check"
